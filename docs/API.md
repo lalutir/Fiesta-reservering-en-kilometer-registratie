@@ -49,13 +49,19 @@ curl -sS -H "Authorization: Bearer $TOKEN" "https://YOUR-DOMAIN/api/v1/status"
 
 An error is `{"error": {"code": "...", "message": "...", "fields": {...}}}`, the same shape as the rest of the app.
 `message` is English and for developers; `fields` is only there for a bad query value. A `GET` is the only method
-that exists here: any other method, and any other path under `/api/v1/`, is `404 not_found`.
+that exists here. A write method (`POST`, `PUT`, `PATCH`, `DELETE`) is first judged by the guard that every write in
+the app goes through, so it is answered `403 csrf` (a cross-site request, or an `Origin` that does not match) or
+`415 unsupported_media_type` (no `Content-Type: application/json`) before the route is even looked up. A write that
+passes that guard, `OPTIONS`, and any other path under `/api/v1/` are `404 not_found`, the same answer as for a path
+that does not exist.
 
 - `401 unauthenticated`: no token, a malformed one, an unknown or revoked one, or the owner is deactivated. The answer
   has `WWW-Authenticate: Bearer`.
 - `429 too_many_attempts`: too many failed attempts from this address. `Retry-After` is in seconds.
 - `429 rate_limited`: this token made more than 60 requests in a minute. `Retry-After` is in seconds.
 - `422 validation_failed`: a query value is wrong; `error.fields` has one code per parameter.
+- `403 csrf` and `415 unsupported_media_type`: only for a write method (`POST`, `PUT`, `PATCH`, `DELETE`), see above.
+  A `GET` with a good token never gets them.
 - `404 not_found`: no such route.
 
 ## `GET /api/v1/status`
@@ -275,9 +281,12 @@ function carStatus() {
 }
 ```
 
-Google runs `UrlFetchApp` from shared addresses. Only failed attempts are counted per address, so a good token is
-not affected by other people's scripts, but a token you revoked and a script that keeps polling with it will
-count against that address.
+Google runs `UrlFetchApp` from addresses that many people share, and the failed attempts of everybody on one address
+are counted together (see *Limits* above). Once an address is over the limit, every request from it gets
+`429 too_many_attempts` until the window has passed, **even with a good token**. So somebody else's script that keeps
+polling with a wrong or revoked token from the same Google address can lock your good token out for a while. That
+is temporary (the window is 15 minutes): run the script again after the number of seconds in `Retry-After`. Your own
+revoked tokens count against the address too, so switch off scripts that still use a token you revoked.
 
 ## The calendar feed
 

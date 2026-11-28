@@ -612,7 +612,7 @@ test('editing a person (name, role, "active" left as it was) does not end their 
   });
 });
 
-test('docs/API.md says every other method on /api/v1/ is the 404 of a path that does not exist, down to the body, so a route cannot be told from a miss', async () => {
+test('docs/API.md says a write that passes the app-wide guard, and OPTIONS, are the 404 of a path that does not exist, down to the body, so a route cannot be told from a miss', async () => {
   await withHousehold({}, async (h) => {
     const { token } = await mint(h.anna);
     const unknown = await h.t.client().get('/api/v1/does-not-exist', bearer(token));
@@ -629,6 +629,40 @@ test('docs/API.md says every other method on /api/v1/ is the 404 of a path that 
     // The same for a request with no token at all: the route is behind the token check, the other methods are not.
     const bare = await rawRequest(h.t.port, 'POST', '/api/v1/me', { 'Content-Type': 'application/json' }, '{}');
     assert.equal(bare.status, 404);
+  });
+});
+
+test('docs/API.md says a write on /api/v1/ is judged by the app-wide guard before it can be a 404: 415 without a JSON Content-Type, 403 cross-site or from another Origin', async () => {
+  await withHousehold({}, async (h) => {
+    const { token } = await mint(h.anna);
+    const unknown = await h.t.client().get('/api/v1/does-not-exist', bearer(token));
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const body = method === 'DELETE' ? undefined : '{}';
+      for (const route of V1) {
+        const none = await rawRequest(h.t.port, method, route, bearer(token), body);
+        assert.equal(none.status, 415, `${method} ${route} with no Content-Type`);
+        assert.equal(none.body.error.code, 'unsupported_media_type');
+
+        const plain = await rawRequest(h.t.port, method, route, { ...bearer(token), 'Content-Type': 'text/plain' }, body);
+        assert.equal(plain.status, 415, `${method} ${route} as text/plain`);
+
+        const json = { ...bearer(token), 'Content-Type': 'application/json' };
+        const cross = await rawRequest(h.t.port, method, route, { ...json, 'Sec-Fetch-Site': 'cross-site' }, body);
+        assert.equal(cross.status, 403, `${method} ${route} cross-site`);
+        assert.equal(cross.body.error.code, 'csrf');
+
+        const other = await rawRequest(h.t.port, method, route, { ...json, Origin: 'https://other.example' }, body);
+        assert.equal(other.status, 403, `${method} ${route} from another Origin`);
+        assert.equal(other.body.error.code, 'csrf');
+
+        // The 404 the docs promise is what is left once the guard is passed.
+        const passed = await rawRequest(h.t.port, method, route, json, body);
+        assert.equal(passed.status, 404, `${method} ${route} past the guard`);
+        assert.deepEqual(passed.body, unknown.body);
+      }
+    }
+    // The guard is for writes only: a GET with a good token is untouched by it.
+    assert.equal((await h.t.client().get('/api/v1/me', bearer(token))).status, 200);
   });
 });
 
