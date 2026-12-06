@@ -413,6 +413,71 @@ test('admin retention: running the clean-up asks first and says what it will do;
     },
   ));
 
+test('admin retention: "Controleer GitHub-koppeling" does one read, writes the answer in place and never reloads the tab', () => {
+  const answers: Array<Json | ReturnType<typeof refuse>> = [
+    { status: 'ok', repo: 'acme/car-app', private: false, tokenExpiresAt: '2026-09-30T12:00:00.000Z' },
+    { status: 'token_rejected', repo: 'acme/car-app', private: null, tokenExpiresAt: null },
+    { status: 'repo_not_found', repo: 'acme/car-app', private: null, tokenExpiresAt: null },
+    { status: 'not_configured', repo: null, private: null, tokenExpiresAt: null },
+    refuse(429, 'too_many_attempts'),
+  ];
+  let next = 0;
+  return withClient({ now: NOW, routes: baseRoutes({ 'POST /api/admin/feedback/check': () => answers[next++] as Json }) }, async ({ dom, api }) => {
+    try {
+      const { root, tab } = await openAdmin(dom);
+      await tab('retention').fire('click');
+      await until(() => all(root, 'dl.kv').length === 1, 'the retention tab');
+      const card = (): FakeElement => all(root, 'section.card').find((s) => s.textContent.includes(A.feedback.title)) as FakeElement;
+      assert.ok(card(), 'the card is on the retention tab');
+      assert.equal(all(card(), 'dl.kv').length, 0, 'it is no dl.kv: the retention tests select that');
+      assert.ok(card().textContent.includes(A.feedback.readOnlyNote), 'it says that a read cannot prove the right to write');
+      const reads = (): number => api.calls.filter((c) => c.path === '/api/admin/feedback/check').length;
+      assert.equal(reads(), 0, 'nothing is asked until the button is pressed');
+      const status = (): FakeElement => all(card(), '.feedback-check-result')[0] as FakeElement;
+      const press = async (): Promise<void> => {
+        const before = reads();
+        await byText(root, 'button', A.feedback.check).fire('click');
+        await until(() => reads() === before + 1 && !byText(root, 'button', A.feedback.check).disabled, 'the check');
+      };
+
+      await press();
+      assert.equal(status().getAttribute('role'), 'status');
+      assert.ok(status().textContent.includes(A.feedback.status.ok));
+      assert.ok(status().textContent.includes(A.feedback.repo('acme/car-app')));
+      assert.ok(status().textContent.includes(A.feedback.visibility(false)));
+      assert.ok(status().textContent.includes('2026'), 'the expiry date is shown');
+      assert.ok(one(status(), '.banner.ok'), 'a working link is a green status line, with the facts under it');
+      assert.equal(one(status(), '.banner').getAttribute('role'), null, 'the answer area is the one live region: the banner does not announce it twice');
+      const facts = all(status(), 'li').map((li) => li.textContent);
+      assert.equal(facts.length, 3, 'repository, visibility and expiry each get a line');
+      assert.deepEqual(facts.slice(0, 2), [A.feedback.repo('acme/car-app'), A.feedback.visibility(false)]);
+      const usersReloads = api.calls.filter((c) => c.path === '/api/admin/retention').length;
+      await press();
+      assert.ok(status().textContent.includes(A.feedback.status.token_rejected));
+      assert.ok(status().textContent.includes(A.feedback.repo('acme/car-app')));
+      assert.ok(!status().textContent.includes(A.feedback.status.ok), 'a new answer replaces the old one');
+      assert.ok(one(status(), '.banner.bad'), 'a refused token is a red status line');
+      assert.deepEqual(all(status(), 'li').map((li) => li.textContent), [A.feedback.repo('acme/car-app')], 'and only the facts that are known');
+      await press();
+      assert.ok(status().textContent.includes(A.feedback.status.repo_not_found));
+      assert.ok(one(status(), '.banner.bad'));
+      await press();
+      assert.equal(status().textContent, A.feedback.status.not_configured);
+      assert.ok(one(status(), '.banner.warn'), 'not set up is a warning, not an error');
+      assert.equal(all(status(), 'li').length, 0, 'with no facts to list');
+      await press();
+      assert.equal(status().textContent, S.errors.too_many_attempts, 'a refusal is said in Dutch, in the same place');
+      assert.ok(one(status(), '.banner.bad'));
+      assert.equal(api.calls.filter((c) => c.path === '/api/admin/retention').length, usersReloads, 'the tab was not reloaded, so the answer was not wiped');
+      assert.ok(api.calls.filter((c) => c.path === '/api/admin/feedback/check').every((c) => c.method === 'POST'));
+      assert.equal(api.writes().filter((w) => w.path !== '/api/admin/feedback/check').length, 0, 'and nothing else was written');
+      assert.equal(byText(root, 'button', A.feedback.check).textContent, A.feedback.check, 'the button is back to its label');
+    } finally {
+      await closeAdmin();
+    }
+  });
+});
+
 test('admin users: a header sorts the table, and the choice survives the rebuild after an action', () =>
   withClient({ now: NOW, routes: baseRoutes({ 'PATCH /api/admin/users/2': () => ({ user: BEN }) }) }, async ({ dom }) => {
     try {

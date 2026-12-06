@@ -19,6 +19,7 @@ import {
   type Ctx,
   type Logger,
 } from './http.ts';
+import { registerFeedbackRoutes } from './feedback.ts';
 import { registerFuelRoutes } from './fuel.ts';
 import { startMaintenance, tick } from './maintenance.ts';
 import { createNotifier } from './notify.ts';
@@ -88,6 +89,7 @@ export function createApp(deps: AppDeps): App {
   registerStatsRoutes(router, ctx);
   registerV1Routes(router, ctx);
   registerCalendarRoutes(router, ctx);
+  registerFeedbackRoutes(router, ctx);
   registerPushRoutes(router, ctx, push);
   const reminders = createReminders(ctx, push);
   registerRetentionRoutes(router, ctx);

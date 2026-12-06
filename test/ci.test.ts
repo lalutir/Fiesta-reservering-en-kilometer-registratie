@@ -361,6 +361,36 @@ test('the files Browser uploads are where the Playwright configuration writes th
   assert.equal(script, 'npm run build && playwright test --config e2e/playwright.config.ts', 'e2e builds first: it runs the built server, like the Docker image does');
 });
 
+// ------------------------------------- the feedback form must never reach the real GitHub from a test or from CI
+
+test('the browser suite and the smoke test send feedback only to the loopback stand-in, whatever the developer\'s shell exports', () => {
+  // GITHUB_TOKEN is also the name the gh CLI and Codespaces export, so every server that is not given the stand-in gets all three cleared.
+  const smoke = read('scripts/smoke.mjs');
+  const cleared = /for \(const key of \[([\s\S]*?)\]\) \{\n {2}delete env\[key\];/.exec(smoke)?.[1] ?? '';
+  for (const key of ['GITHUB_TOKEN', 'GITHUB_REPO', 'GITHUB_API_BASE_URL']) assert.ok(cleared.includes(`'${key}'`), `smoke.mjs clears ${key} before it starts the first two servers`);
+  assert.match(smoke, /GITHUB_API_BASE_URL: standIn\.url/, 'the only server that gets a GitHub address gets the stand-in\'s');
+  assert.equal([...smoke.matchAll(/GITHUB_API_BASE_URL: /g)].length, 1, 'and there is exactly one such server');
+  assert.doesNotMatch(smoke, /api\.github\.com/, 'the smoke test never names the real GitHub');
+
+  const config = read('e2e/playwright.config.ts');
+  assert.match(config, /GITHUB_API_BASE_URL: `http:\/\/127\.0\.0\.1:\$\{standInPort\}`/, 'the app under test is pointed at the loopback stand-in');
+  assert.match(config, /GITHUB_TOKEN: FAKE_GITHUB_TOKEN,/);
+  assert.match(config, /const FAKE_GITHUB_TOKEN = 'ghtest-/, 'with a made-up token that matches no secret pattern');
+  assert.match(config, /GITHUB_REPO: '[^']+\/[^']+'/);
+  assert.match(config, /command: 'node scripts\/github-stand-in\.mjs'/, 'the stand-in is started by the suite');
+  assert.equal([...config.matchAll(/GITHUB_[A-Z_]+: /g)].every((m) => /^GITHUB_(TOKEN|REPO|API_BASE_URL)/.test(m[0])), true);
+  assert.doesNotMatch(config, /api\.github\.com/, 'the browser suite never names the real GitHub');
+
+  // The stand-in itself listens on this machine only.
+  const standIn = read('scripts/github-stand-in.mjs');
+  assert.match(standIn, /server\.listen\(options\.port \?\? 0, '127\.0\.0\.1'/);
+  assert.doesNotMatch(standIn, /\b0\.0\.0\.0\b|'::'|fetch\(|https?\.request|api\.github\.com/, 'it neither listens on every address nor calls out');
+
+  // No secret is passed to a workflow for this feature: the token of the feedback form is the owner's, in .env on the droplet.
+  const workflow = read('.github/workflows/ci.yml');
+  assert.doesNotMatch(workflow, /GITHUB_TOKEN|GITHUB_REPO|GITHUB_API_BASE_URL|secrets\./, 'the workflow sets none of the feedback variables and uses no secret');
+});
+
 // --------------------------------------------------- what the workflow's shell commands rely on
 
 test('every step has a name and no two steps of a job share one', () => {

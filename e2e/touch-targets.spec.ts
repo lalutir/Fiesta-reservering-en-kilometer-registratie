@@ -26,6 +26,7 @@ const SCREENS: ReadonlyArray<{ name: string; hash: string; title: RegExp }> = [
   { name: 'Inbox', hash: '#/inbox', title: /^Inbox/ },
   { name: 'Historie', hash: '#/history', title: /^Historie/ },
   { name: 'Auto', hash: '#/car', title: /^Auto/ },
+  { name: 'Feedback', hash: '#/feedback', title: /^Feedback/ },
   { name: 'Account', hash: '#/account', title: /^Account/ },
   { name: 'Meer', hash: '#/more', title: /^Meer/ },
 ];
@@ -210,4 +211,28 @@ test('the Account page and the admin Users tab keep 44 px targets with a calenda
   await page.getByRole('button', { name: 'Link uitzetten' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Link uitzetten', exact: true }).click();
   await expect(page.getByText('Je hebt nog geen agendalink.', { exact: true })).toBeVisible();
+});
+
+test('the Feedback screen keeps 44 px targets, cuts no text and sticks out nowhere in the dark theme too, empty and with its errors showing', async ({ page }) => {
+  // Nothing here is sent: the form is stopped on the screen, so the guard has nothing to complain about.
+  const background = async (): Promise<string> => (await page.evaluate('getComputedStyle(document.body).backgroundColor')) as string;
+  await page.emulateMedia({ colorScheme: 'light' });
+  await signInAsAdmin(page);
+  await openScreen(page, '#/feedback', /^Feedback/);
+  const light = await background();
+  await test.step('the page follows the phone into the dark theme', async () => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect.poll(background, 'the page is another colour in the dark').not.toBe(light);
+  });
+  await test.step('the empty form', async () => {
+    await expect(page.getByLabel('Titel')).toBeVisible();
+    expectFits(await measure(page), 'Feedback in the dark');
+    await expectNoHorizontalScroll(page, 'Feedback in the dark');
+  });
+  await test.step('the form with both of its errors showing', async () => {
+    await page.getByRole('button', { name: 'Versturen' }).click();
+    await expect(page.getByText('Verplicht.')).toHaveCount(2);
+    expectFits(await measure(page), 'Feedback in the dark with errors');
+    await expectNoHorizontalScroll(page, 'Feedback in the dark with errors');
+  });
 });

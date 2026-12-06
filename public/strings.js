@@ -35,6 +35,7 @@ export const S = {
     usage: 'Ritten',
     history: 'Historie',
     car: 'Auto',
+    feedback: 'Feedback',
     account: 'Account',
     admin: 'Admin',
     more: 'Meer',
@@ -125,6 +126,7 @@ export const S = {
       inbox: 'Voorstellen en antwoorden',
       history: 'Wie reed wanneer, en wat je nog moet betalen',
       car: 'APK en schademeldingen',
+      feedback: 'Een fout melden of een idee delen',
       account: 'Wachtwoord, herinneringen en installeren',
       admin: 'Gebruikers, correcties en bewaartermijn',
     },
@@ -476,6 +478,30 @@ export const S = {
       reservation: 'Uit de reservering (er is geen rit geregistreerd)',
       none: 'Geen rit of reservering op dat moment. Registreer een ontbrekende rit, of controleer de tijd.',
     },
+  },
+
+  // Feedback (a place under Meer): a bug or an idea that becomes an issue on GitHub, sent while the person waits.
+  // The visibility notice is neutral on purpose: it stays true when the repository is private (see docs/DEPLOYMENT.md).
+  feedback: {
+    title: 'Feedback',
+    intro: 'Ging er iets mis, of heb je een idee voor de app? Laat het hier weten. Het komt direct bij de admin van de app terecht.',
+    notice: 'Je tekst en je naam komen op GitHub te staan en kunnen voor iedereen zichtbaar zijn. Zet er geen wachtwoorden of privégegevens in.',
+    type: 'Soort',
+    types: { bug: 'Bug', idea: 'Idee' },
+    typeHint: { bug: 'Er werkt iets niet zoals het zou moeten.', idea: 'Iets wat de app beter kan maken.' },
+    titleLabel: 'Titel',
+    titleHint: 'Eén korte regel, minstens 3 tekens. Een @naam of #nummer is niet toegestaan.',
+    description: 'Beschrijving',
+    descriptionHint: 'Wat gebeurde er, en wat had je verwacht? Bij een idee: wat zou je willen?',
+    counter: (/** @type {number} */ n, /** @type {number} */ max) => `${n} van ${max} tekens`,
+    counterOver: (/** @type {number} */ n, /** @type {number} */ max, /** @type {number} */ over) => `${n} van ${max} tekens: ${over} te veel`,
+    send: 'Versturen',
+    sending: 'Versturen…',
+    sent: 'Bedankt, je feedback is verstuurd.',
+    sentAgain: 'Dit had je al verstuurd. De melding staat er al.',
+    view: 'Bekijk op GitHub',
+    notConfigured: 'Feedback versturen is niet ingesteld op deze server.',
+    notConfiguredHint: 'Vraag een admin om de koppeling met GitHub in te stellen.',
   },
 
   // Statistics (a sub-route of Ritten): monthly totals for the household or one person, as charts with a table beside each.
@@ -895,6 +921,24 @@ export const S = {
       ) => `Verwijderd: ${r} reserveringen, ${u} ritten, ${f} tankbeurten, ${t} verkeersboetes, ${e} kilometertoelichtingen en ${d} gerepareerde schademeldingen.`,
       backupNote: 'Back-ups van vóór een opruiming kunnen nog oudere gegevens bevatten tot ze uit de rotatie vallen.',
     },
+    // The check of the link with GitHub (the Retention tab): one read of the repository, never an issue.
+    feedback: {
+      title: 'Feedback naar GitHub',
+      intro: 'Controleer of de koppeling met GitHub werkt. Dit leest alleen de opslagplaats; er wordt geen melding gemaakt.',
+      check: 'Controleer GitHub-koppeling',
+      checking: 'Controleren…',
+      status: {
+        ok: 'De koppeling werkt: GitHub neemt het token aan en de opslagplaats is gevonden.',
+        token_rejected: 'GitHub neemt het token niet aan. Het is verlopen, ingetrokken of onjuist.',
+        repo_not_found: 'De opslagplaats is niet gevonden. Bij een privé-opslagplaats betekent dit ook dat het token er geen toegang toe heeft.',
+        unreachable: 'GitHub is nu niet bereikbaar of gaf geen bruikbaar antwoord.',
+        not_configured: 'Niet ingesteld: GITHUB_TOKEN en GITHUB_REPO staan niet in het bestand .env van de server.',
+      },
+      repo: (/** @type {string} */ name) => `Opslagplaats: ${name}.`,
+      visibility: (/** @type {boolean} */ isPrivate) => `Zichtbaarheid: ${isPrivate ? 'privé' : 'openbaar'}.`,
+      expires: (/** @type {string} */ date) => `Het token verloopt op ${date}.`,
+      readOnlyNote: 'Een controle leest alleen. Of het token meldingen mag aanmaken (het recht Issues: lezen en schrijven), blijkt pas bij de eerste melding.',
+    },
   },
 
   errors: {
@@ -921,6 +965,14 @@ export const S = {
     no_subscription: 'Dit apparaat is nog niet aangemeld voor herinneringen.',
     too_many_subscriptions: 'Herinneringen staan al aan voor 10 van je apparaten. Zet er eerst een uit.',
     too_many_tokens: 'Je hebt al 5 toegangstokens. Trek er eerst een in.',
+    feedback_not_configured: 'Feedback versturen is niet ingesteld op deze server.',
+    feedback_github_denied: 'De koppeling met GitHub is niet meer geldig. Vraag een admin die te vernieuwen. Je tekst staat nog in het formulier.',
+    feedback_github_busy: 'GitHub vraagt om even te wachten. Probeer het over een paar minuten opnieuw. Je tekst staat nog in het formulier.',
+    feedback_repo_unavailable: 'GitHub kan de plek voor meldingen niet vinden. Vraag een admin de koppeling te controleren. Je tekst staat nog in het formulier.',
+    feedback_rejected: 'GitHub weigerde deze melding. Pas je tekst aan en probeer het opnieuw.',
+    feedback_unavailable: 'GitHub gaf geen bruikbaar antwoord. Probeer het straks opnieuw. Je tekst staat nog in het formulier.',
+    feedback_hour_limit: 'Je hebt het maximum van 5 meldingen per uur bereikt. Probeer het later opnieuw. Je tekst staat nog in het formulier.',
+    feedback_day_limit: 'Er zijn vandaag al veel meldingen verstuurd. Probeer het morgen opnieuw. Je tekst staat nog in het formulier.',
     internal: 'Er ging iets mis op de server.',
     error: 'Er ging iets mis.',
   },
@@ -963,6 +1015,7 @@ export const S = {
     invalid_month: 'Vul een geldige maand in (tussen 2000 en 2100).',
     after_to: 'De eerste maand mag niet na de laatste liggen.',
     outside_retention: 'Van die maand worden geen totalen bewaard.',
+    has_reference: 'Laat @naam, #nummer en GH-nummer weg uit de titel.',
   },
 };
 

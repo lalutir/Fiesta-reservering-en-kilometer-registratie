@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ADMIN_ITEM, PRIMARY, SECONDARY, badgeLabel, bareLaunch, buildNav, currentPlaces, placeOf, titleOf } from '../public/nav.js';
+import { ADMIN_ITEM, PRIMARY, SECONDARY, badgeLabel, bareLaunch, buildNav, currentPlaces, placeOf, placesUnderMeer, titleOf } from '../public/nav.js';
 import { S } from '../public/strings.js';
 import { render as renderMore } from '../public/views/more.js';
 import { render as renderUsage } from '../public/views/usage.js';
@@ -48,6 +48,7 @@ test('the places under Meer light Meer, the sub-routes of Ritten light Ritten, a
   assert.deepEqual(currentPlaces('stats'), ['usage']);
   assert.deepEqual(currentPlaces('agenda'), ['agenda']);
   assert.deepEqual(currentPlaces('home'), ['home']);
+  assert.deepEqual(currentPlaces('feedback'), ['more', 'feedback']);
 });
 
 test('page titles: the label of the place, or the name of the sub-view; an unknown route has none', () => {
@@ -58,6 +59,7 @@ test('page titles: the label of the place, or the name of the sub-view; an unkno
   assert.equal(titleOf('stats'), 'Statistieken');
   assert.equal(titleOf('more'), 'Meer');
   assert.equal(titleOf('car'), 'Auto');
+  assert.equal(titleOf('feedback'), 'Feedback');
   assert.equal(titleOf('nope'), null);
 });
 
@@ -67,7 +69,7 @@ test('only an empty hash is a bare launch: "#/" is the Agenda, and every other a
 });
 
 test('the old addresses all still name a view, and the push deep links of the server open one too', () => {
-  for (const route of ['agenda', 'reserve', 'inbox', 'usage', 'fuel', 'tickets', 'stats', 'history', 'car', 'account']) assert.ok(VIEWS.includes(route), route);
+  for (const route of ['agenda', 'reserve', 'inbox', 'usage', 'fuel', 'tickets', 'stats', 'history', 'car', 'feedback', 'account']) assert.ok(VIEWS.includes(route), route);
   assert.ok(VIEWS.includes('home') && VIEWS.includes('more'), 'routes were added');
   const sources = ['notify.ts', 'push.ts'].map((f) => fs.readFileSync(path.join(root, 'src', f), 'utf8')).join('\n');
   const links = new Set([...sources.matchAll(/'(\/#\/[a-z]*)(?:\?[^']*)?'|`(\/#\/[a-z]*)(?:\?[^`]*)?`/g)].map((m) => m[1] ?? m[2]));
@@ -102,9 +104,10 @@ test('every destination, the admin page included, is at most two taps away; the 
       assert.ok(bar.has(entry('more')), 'Meer is in the bar: it is the way to the second tap');
 
       // Tap two: what the real pages Meer and Ritten link to. Fuel and tickets are not rows of Meer, they hang under Ritten.
-      const memberMeer = hrefsOf(dom.mount(await renderMore(makeApp(ANNA).app)));
+      // Where the server has no link with GitHub (session.feedback), Feedback has no row: that case is its own test below.
+      const memberMeer = hrefsOf(dom.mount(await renderMore(makeApp(ANNA, undefined, { feedback: true }).app)));
       dom.body.replaceChildren();
-      const adminMeer = hrefsOf(dom.mount(await renderMore(makeApp(ADMIN).app)));
+      const adminMeer = hrefsOf(dom.mount(await renderMore(makeApp(ADMIN, undefined, { feedback: true }).app)));
       dom.body.replaceChildren();
       const ritten = hrefsOf(dom.mount(await renderUsage(makeApp(ANNA).app, { query: new URLSearchParams('') })));
       dom.body.replaceChildren();
@@ -119,6 +122,7 @@ test('every destination, the admin page included, is at most two taps away; the 
       assert.equal(taps(entry('fuel'), second), 2, 'Ritten, then Brandstof en kosten');
       assert.equal(taps(entry('tickets'), second), 2, 'Ritten, then Verkeersboetes');
       assert.equal(taps(entry('stats'), second), 2, 'Ritten, then Statistieken');
+      assert.equal(taps(entry('feedback'), second), 2, 'Meer, then Feedback');
       assert.equal(PRIMARY.length, 5, 'Statistieken is no sixth place of the bar');
 
       // The admin page is its own document: an admin finds it on Meer (tap two), a member does not see it at all.
@@ -126,7 +130,7 @@ test('every destination, the admin page included, is at most two taps away; the 
       assert.equal(memberMeer.has(ADMIN_ITEM.href), false);
 
       // From 768 px the same links are all in the rail, so there the second tap is gone (below that the rail is hidden by CSS).
-      const railOf = (user: typeof ANNA): Set<string> => hrefsOf(buildNav({ user, onSignOut: () => undefined, toast: () => undefined }).rail);
+      const railOf = (user: typeof ANNA): Set<string> => hrefsOf(buildNav({ user, feedback: true, onSignOut: () => undefined, toast: () => undefined }).rail);
       const railAdmin = railOf(ADMIN);
       for (const item of [...SECONDARY, ADMIN_ITEM]) assert.ok(railAdmin.has(item.href), `${item.label} is a link of the rail`);
       assert.equal(railOf(ANNA).has(ADMIN_ITEM.href), false, 'no Admin link for a member');
@@ -160,6 +164,27 @@ test('the bar is a navigation named Hoofdmenu with the five places first, then t
     assert.equal(all(rail, '.rail-foot').length, 1);
     assert.equal(all(rail, 'h1').length, 1, 'one h1: the name of the app');
   }));
+
+test('the rail has Feedback between Auto and Account where the server can send it, and no Feedback link where it cannot', () =>
+  withClient({ now: NOW, routes: {} }, async () => {
+    const tabs = (feedback: boolean) => links(buildNav({ user, feedback, toast: () => {}, onSignOut: () => {} }).rail).map((a) => a.getAttribute('data-tab'));
+    assert.deepEqual(tabs(true), ['home', 'agenda', 'reserve', 'usage', 'more', 'inbox', 'history', 'car', 'feedback', 'account']);
+    assert.deepEqual(tabs(false), ['home', 'agenda', 'reserve', 'usage', 'more', 'inbox', 'history', 'car', 'account']);
+    const noFlag = links(buildNav({ user, toast: () => {}, onSignOut: () => {} }).rail).map((a) => a.getAttribute('data-tab'));
+    assert.deepEqual(noFlag, tabs(false), 'no flag is no feedback');
+    const feedback = links(buildNav({ user, feedback: true, toast: () => {}, onSignOut: () => {} }).rail).find((a) => a.getAttribute('data-tab') === 'feedback') as FakeElement;
+    assert.equal(feedback.getAttribute('href'), '#/feedback');
+    assert.ok(feedback.classList.contains('tab-secondary'), 'it is one of the places under Meer: the bar of a phone has no room for it');
+    assert.equal(feedback.querySelector('.tab-label')?.textContent, 'Feedback');
+  }));
+
+test('placesUnderMeer: Feedback only when the session says the server can send it', () => {
+  assert.deepEqual(placesUnderMeer({ feedback: true }).map((i) => i.name), ['inbox', 'history', 'car', 'feedback', 'account']);
+  for (const session of [{}, { feedback: false }, { feedback: undefined }]) {
+    assert.deepEqual(placesUnderMeer(session).map((i) => i.name), ['inbox', 'history', 'car', 'account'], JSON.stringify(session));
+  }
+  assert.deepEqual(placesUnderMeer({ feedback: true }).map((i) => i.href), ['#/inbox', '#/history', '#/car', '#/feedback', '#/account']);
+});
 
 test('an admin also has the Admin link in the rail, a member does not', () =>
   withClient({ now: NOW, routes: {} }, async () => {
@@ -229,6 +254,19 @@ test('Meer lists the places that are not in the bar as rows with a line under ea
     assert.equal(all(page, 'a').some((a) => a.getAttribute('href') === '/admin/'), false, 'a member has no Admin row');
   }));
 
+test('Meer has a Feedback row between Auto and Account where the server can send it, and none where it cannot', () =>
+  withClient({ now: NOW, routes: { 'GET /api/inbox': () => ({ incoming: [], outgoing: [], incomingCount: 0 }) } }, async ({ dom }) => {
+    const on = dom.mount(await renderMore(makeApp(ANNA, undefined, { feedback: true }).app));
+    const rows = all(on, 'a.list-row');
+    assert.deepEqual(rows.map((r) => r.getAttribute('href')), ['#/inbox', '#/history', '#/car', '#/feedback', '#/account']);
+    const row = rows[3] as FakeElement;
+    assert.equal(row.querySelector('.row-title')?.textContent, 'Feedback');
+    assert.equal(row.querySelector('.row-sub')?.textContent, S.more.sub.feedback);
+    dom.body.replaceChildren();
+    const off = dom.mount(await renderMore(makeApp(ANNA, undefined, { feedback: false }).app));
+    assert.equal(all(off, 'a').some((a) => a.getAttribute('href') === '#/feedback'), false, 'no row that leads to "niet ingesteld"');
+  }));
+
 test('Meer: an admin has the Admin row, and a failing inbox request only loses the count', () =>
   withClient({ now: NOW, routes: { 'GET /api/inbox': () => new Reply({ error: { code: 'error', message: 'x' } }, 500) } }, async ({ dom }) => {
     const me = makeApp(ADMIN);
@@ -255,7 +293,7 @@ test('the 60-second refresh leaves the page alone while a sheet or a field is op
   }));
 
 test('the shell keeps the pieces other tests rely on: the VIEWS literal, a skip link that does not touch the hash, a walk to another place before a render', () => {
-  assert.match(appSource, /const VIEWS = \{ home, more, agenda, reserve, inbox, usage, fuel, tickets, stats, history, car, account \};/);
+  assert.match(appSource, /const VIEWS = \{ home, more, agenda, reserve, inbox, usage, fuel, tickets, stats, history, car, feedback, account \};/);
   assert.match(appSource, /class: 'skip-link', href: '#view', onclick: \(\/\*\* @type \{Event\} \*\/ e\) => \(e\.preventDefault\(\)/);
   // What it does is run by test/shell-undo.test.ts (the real shell) and test/undo.test.ts; this only keeps the call from being dropped,
   // and a flush on every render (the cause of an Ongedaan maken that did nothing) from coming back.

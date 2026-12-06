@@ -28,6 +28,21 @@ export interface TikkieConfig {
   accessToken: string;
 }
 
+/**
+ * The link to GitHub for the in-app feedback form (src/github.ts, src/feedback.ts). Off unless GITHUB_TOKEN and
+ * GITHUB_REPO are both set. The token is a NON-ENUMERABLE property: JSON.stringify, a spread, Object.keys and
+ * util.inspect of the config (or of this object) never show it, so a log line or an error that carries the config
+ * cannot leak it. Only github.ts reads it, to put it in the Authorization header. Build one with makeGithubConfig().
+ */
+export interface GithubConfig {
+  readonly owner: string;
+  readonly repo: string;
+  /** Origin of the GitHub API: https://api.github.com in production, a loopback http address in the tests. No trailing slash. */
+  readonly apiBase: string;
+  /** The fine-grained personal access token. Never enumerable, never logged, never sent anywhere but api.github.com. */
+  readonly token: string;
+}
+
 export interface Config {
   port: number;
   bindHost: string;
@@ -57,6 +72,8 @@ export interface Config {
    */
   pushSubject: string | undefined;
   tikkie: TikkieConfig | undefined;
+  /** In-app feedback that becomes a GitHub issue; undefined (feature off) when GITHUB_TOKEN and GITHUB_REPO are not set. */
+  github: GithubConfig | undefined;
 }
 
 /**
@@ -129,6 +146,60 @@ function tikkieConfig(env: Env): TikkieConfig | undefined {
   return { url: url as string, apiKey: apiKey as string, accessToken: accessToken as string };
 }
 
+/** The one address of the GitHub API the app talks to. */
+export const GITHUB_API_ORIGIN = 'https://api.github.com';
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * Whether `base` is an address the app may send its GitHub token to: https://api.github.com, or plain http on a
+ * loopback address (the tests, the smoke test and the browser suite run a stand-in there). Nothing else: no other
+ * host, no credentials, no path, no query.
+ */
+export function isAllowedGithubBase(base: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    return false;
+  }
+  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '' || (url.pathname !== '/' && url.pathname !== '')) return false;
+  if (url.protocol === 'https:') return url.origin === GITHUB_API_ORIGIN;
+  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/** A GithubConfig whose token cannot be enumerated or serialised (see GithubConfig). */
+export function makeGithubConfig(input: { owner: string; repo: string; token: string; apiBase?: string }): GithubConfig {
+  const config = { owner: input.owner, repo: input.repo, apiBase: (input.apiBase ?? GITHUB_API_ORIGIN).replace(/\/+$/, '') };
+  Object.defineProperty(config, 'token', { value: input.token, enumerable: false, writable: false, configurable: false });
+  return config as GithubConfig;
+}
+
+const GITHUB_REPO_RE = /^([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})$/;
+const GITHUB_TOKEN_RE = /^[!-~]{8,255}$/;
+
+/**
+ * GITHUB_TOKEN and GITHUB_REPO (owner/name) both or neither: half a configuration is a mistake worth failing on at
+ * start-up. No message here ever contains a value of these variables. GITHUB_API_BASE_URL is a test-only override
+ * (a loopback stand-in for GitHub); it is validated whenever it is set and is not advertised in .env.example.
+ */
+function githubConfig(env: Env): GithubConfig | undefined {
+  const token = strEnv(env, 'GITHUB_TOKEN')?.trim();
+  const repo = strEnv(env, 'GITHUB_REPO')?.trim();
+  const base = strEnv(env, 'GITHUB_API_BASE_URL')?.trim();
+  if (base !== undefined && !isAllowedGithubBase(base)) {
+    throw new Error('GITHUB_API_BASE_URL must be https://api.github.com or an http address on this machine (127.0.0.1, localhost or [::1])');
+  }
+  if (!token && !repo) return undefined;
+  if (!token || !repo) {
+    throw new Error(`GitHub feedback needs GITHUB_TOKEN and GITHUB_REPO together; missing: ${token ? 'GITHUB_REPO' : 'GITHUB_TOKEN'}`);
+  }
+  const match = GITHUB_REPO_RE.exec(repo);
+  if (!match || match[2] === '.' || match[2] === '..') throw new Error('GITHUB_REPO must be written as owner/name');
+  if (!GITHUB_TOKEN_RE.test(token)) throw new Error('GITHUB_TOKEN must be 8 to 255 printable characters without spaces');
+  return makeGithubConfig({ owner: match[1] as string, repo: match[2] as string, token, ...(base !== undefined ? { apiBase: base } : {}) });
+}
+
 /** Parse and validate the environment. Fails fast on bad values. */
 export function loadConfig(env: Env, overrides: Partial<Config> = {}): Config {
   const root = findProjectRoot();
@@ -155,6 +226,7 @@ export function loadConfig(env: Env, overrides: Partial<Config> = {}): Config {
     pushEnabled,
     pushSubject: pushSubject(env, pushEnabled),
     tikkie: tikkieConfig(env),
+    github: githubConfig(env),
   };
   return { ...config, ...overrides };
 }

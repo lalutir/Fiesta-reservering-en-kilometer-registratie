@@ -19,7 +19,7 @@ for (const width of [768, 1280]) {
     await expect(nav).toBeVisible();
 
     await test.step('the rail lists the places that a phone keeps under Meer, and Meer itself is not needed', async () => {
-      for (const place of ['Start', 'Agenda', 'Ritten', 'Inbox', 'Historie', 'Auto', 'Account', 'Admin']) {
+      for (const place of ['Start', 'Agenda', 'Ritten', 'Inbox', 'Historie', 'Auto', 'Feedback', 'Account', 'Admin']) {
         await expect(nav.getByRole('link', { name: new RegExp(`^${place}`) }), place).toBeVisible();
       }
       await expect(nav.getByRole('link', { name: /^Meer/ })).toBeHidden();

@@ -804,13 +804,14 @@ export interface TestApp {
   refreshes: () => number;
 }
 
-export function makeApp(me: User = ANNA, users: User[] = [ANNA, BEN, ADMIN]): TestApp {
+export function makeApp(me: User = ANNA, users: User[] = [ANNA, BEN, ADMIN], opts: { feedback?: boolean; lastScreen?: string } = {}): TestApp {
   const toasts: TestApp['toasts'] = [];
   const navigated: string[] = [];
   const signedOut: boolean[] = [];
   let refreshed = 0;
   const app = {
-    session: { user: me, timeZone: 'Europe/Amsterdam', windowMonths: 6, serverTime: '2026-06-15T10:00:00.000Z' },
+    session: { user: me, timeZone: 'Europe/Amsterdam', windowMonths: 6, serverTime: '2026-06-15T10:00:00.000Z', feedback: opts.feedback ?? false },
+    ...(opts.lastScreen !== undefined ? { lastScreen: opts.lastScreen } : {}),
     tz: 'Europe/Amsterdam',
     users: users.map((u) => ({ id: u.id, username: u.username, displayName: u.displayName })),
     navigate: (hash: string) => {

@@ -182,6 +182,7 @@ test('errors: an unknown code shows the Dutch generic sentence, never the Englis
 const LITERAL_ALLOWED: Readonly<Record<string, string>> = {
   'public/calendar.js: Not a date key: ': 'a programmer error thrown for a malformed date key, never shown to a person',
   'public/views/account.js: Notification': 'the name of the browser API, in a feature check',
+  'public/views/feedback.js: Enter': 'the name of the Enter key (KeyboardEvent.key), never shown to a person',
 };
 const PHRASE_WORDS = new Set('the and you your with not are this that have will please eur'.split(' '));
 

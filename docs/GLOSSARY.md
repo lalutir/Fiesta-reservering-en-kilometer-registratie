@@ -89,3 +89,5 @@ without regard to case, and a "Do not use" term only as a whole word.
 | Undo | undo | Ongedaan maken | | The button in the toast after a delete that tells nobody anything; it works for six seconds. |
 | Access token | personal access token | toegangstoken | API-sleutel, toegangscode | A secret that lets a tool of your own (a script, a home-automation system) read the app as you. It is shown once; "intrekken" ends it. |
 | Calendar link | calendar feed | agendalink | agendafeed, ics-link | The private address that a calendar app subscribes to. The card is called "Agenda-abonnement"; "Nieuwe link maken" replaces it and "Link uitzetten" turns it off. |
+| Feedback | feedback | feedback, Bug, Idee | | The screen under Meer where a person sends a bug or an idea; it becomes an issue on GitHub. "Versturen" sends it. |
+| Link with GitHub | GitHub link | GitHub-koppeling | | The setting (a token and the name of the repository) that lets the app create the issue. The admin button is "Controleer GitHub-koppeling". |

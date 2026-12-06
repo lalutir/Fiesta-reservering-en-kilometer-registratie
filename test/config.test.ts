@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { findProjectRoot, loadConfig } from '../src/config.ts';
+import util from 'node:util';
+import { findProjectRoot, isAllowedGithubBase, loadConfig, makeGithubConfig } from '../src/config.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -170,4 +171,133 @@ test('Tikkie: all three settings or none; a half configuration and a plain http 
   } catch (err) {
     assert.doesNotMatch((err as Error).message, /super-secret/, 'the error names the variables, never their values');
   }
+});
+
+// ------------------------------------------------------------------ GitHub (the feedback form)
+
+const GH_TOKEN = 'ghtest-fake-token-0123456789abcdef';
+const GH = { GITHUB_TOKEN: GH_TOKEN, GITHUB_REPO: 'acme/car-app' };
+
+test('GitHub feedback is off without settings (also with empty values) and on with both, and the example file keeps it off', () => {
+  assert.equal(loadConfig({}).github, undefined);
+  assert.equal(loadConfig({ GITHUB_TOKEN: '', GITHUB_REPO: '' }).github, undefined, 'empty values count as not set');
+  const on = loadConfig(GH).github;
+  assert.deepEqual({ ...on }, { owner: 'acme', repo: 'car-app', apiBase: 'https://api.github.com' });
+  assert.equal(on?.token, GH_TOKEN);
+  const example = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+  const active = Object.fromEntries([...example.matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)].map((m) => [m[1], (m[2] as string).trim()]));
+  assert.equal(active['GITHUB_TOKEN'], '', 'the example holds no token');
+  assert.equal(active['GITHUB_REPO'], '', 'and no repository: the feature is off until the owner fills both in');
+  assert.ok(!('GITHUB_API_BASE_URL' in active) && !/GITHUB_API_BASE_URL/.test(example), 'the test-only override is not advertised');
+  assert.equal(loadConfig(active).github, undefined);
+});
+
+test('exactly one of GITHUB_TOKEN and GITHUB_REPO is a start-up error that names the variable and never a value', () => {
+  assert.throws(() => loadConfig({ GITHUB_TOKEN: GH_TOKEN }), /GITHUB_TOKEN and GITHUB_REPO together; missing: GITHUB_REPO/);
+  assert.throws(() => loadConfig({ GITHUB_REPO: 'acme/car-app' }), /GITHUB_TOKEN and GITHUB_REPO together; missing: GITHUB_TOKEN/);
+  assert.throws(() => loadConfig({ GITHUB_TOKEN: GH_TOKEN, GITHUB_REPO: '   ' }), /missing: GITHUB_REPO/);
+  const messages: string[] = [];
+  for (const env of [
+    { GITHUB_TOKEN: GH_TOKEN },
+    { GITHUB_REPO: 'secret-owner/secret-repo' },
+    { GITHUB_TOKEN: GH_TOKEN, GITHUB_REPO: 'not a repo' },
+    { GITHUB_TOKEN: 'short', GITHUB_REPO: 'secret-owner/secret-repo' },
+    { GITHUB_TOKEN: `${GH_TOKEN} with spaces`, GITHUB_REPO: 'secret-owner/secret-repo' },
+    { ...GH, GITHUB_API_BASE_URL: 'https://attacker.example/secret-path' },
+  ]) {
+    try {
+      loadConfig(env);
+      assert.fail(`${JSON.stringify(Object.keys(env))} must throw`);
+    } catch (err) {
+      messages.push((err as Error).message);
+    }
+  }
+  assert.equal(messages.length, 6);
+  for (const message of messages) {
+    for (const value of [GH_TOKEN, 'secret-owner', 'secret-repo', 'attacker.example', 'secret-path', 'not a repo']) {
+      assert.ok(!message.includes(value), `an error message holds a value: ${message}`);
+    }
+  }
+});
+
+test('GITHUB_REPO must be owner/name with the characters GitHub allows', () => {
+  for (const good of ['acme/car-app', 'a/b', 'Acme-1/Car_App.v2', 'lalutir/Fiesta-reservering-en-kilometer-registratie']) {
+    assert.equal(loadConfig({ ...GH, GITHUB_REPO: good }).github?.repo, good.split('/')[1], good);
+  }
+  for (const bad of ['acme', 'acme/', '/car-app', 'acme/car/app', 'https://github.com/acme/car-app', 'acme/car app', '-acme/car', 'acme/..', 'acme/.', 'ac me/car', `${'a'.repeat(40)}/car`, `acme/${'r'.repeat(101)}`, 'acme/car?x=1', 'acme/ca@r']) {
+    assert.throws(() => loadConfig({ ...GH, GITHUB_REPO: bad }), /GITHUB_REPO must be written as owner\/name/, JSON.stringify(bad));
+  }
+});
+
+test('the token must be 8 to 255 printable characters without spaces', () => {
+  assert.throws(() => loadConfig({ ...GH, GITHUB_TOKEN: 'short' }), /GITHUB_TOKEN must be 8 to 255 printable characters without spaces/);
+  assert.throws(() => loadConfig({ ...GH, GITHUB_TOKEN: 'has a space in it' }));
+  assert.throws(() => loadConfig({ ...GH, GITHUB_TOKEN: 'x'.repeat(256) }));
+  assert.throws(() => loadConfig({ ...GH, GITHUB_TOKEN: 'tab\there-token' }));
+  assert.throws(() => loadConfig({ ...GH, GITHUB_TOKEN: 'ünicode-token-123' }));
+  assert.equal(loadConfig({ ...GH, GITHUB_TOKEN: 'x'.repeat(255) }).github?.token, 'x'.repeat(255));
+  assert.equal(loadConfig({ ...GH, GITHUB_TOKEN: `  ${GH_TOKEN}\n` }).github?.token, GH_TOKEN, 'a pasted line break or space at either end is dropped');
+});
+
+test('the API address is https://api.github.com, or plain http on this machine for the tests: anything else is a start-up error', () => {
+  assert.equal(loadConfig({ ...GH, GITHUB_API_BASE_URL: 'https://api.github.com' }).github?.apiBase, 'https://api.github.com');
+  assert.equal(loadConfig({ ...GH, GITHUB_API_BASE_URL: 'https://api.github.com/' }).github?.apiBase, 'https://api.github.com');
+  for (const good of ['http://127.0.0.1:4010', 'http://localhost:4010', 'http://[::1]:4010']) {
+    assert.equal(loadConfig({ ...GH, GITHUB_API_BASE_URL: good }).github?.apiBase, good, good);
+    assert.equal(isAllowedGithubBase(good), true);
+  }
+  for (const bad of [
+    'http://api.github.com',
+    'https://github.com',
+    'https://api.github.com.evil.example',
+    'https://evil.example',
+    'http://evil.example',
+    'http://127.0.0.1.evil.example',
+    'http://127.0.0.2:4010',
+    'http://10.0.0.1',
+    'https://127.0.0.1:4010',
+    'https://user:pass@api.github.com',
+    'http://user@127.0.0.1:4010',
+    'https://api.github.com/v3',
+    'https://api.github.com/?x=1',
+    'ftp://127.0.0.1',
+    'file:///etc/passwd',
+    'not a url',
+    'api.github.com',
+  ]) {
+    assert.equal(isAllowedGithubBase(bad), false, bad);
+    assert.throws(() => loadConfig({ ...GH, GITHUB_API_BASE_URL: bad }), /GITHUB_API_BASE_URL must be https:\/\/api\.github\.com or an http address on this machine/, bad);
+  }
+  assert.throws(() => loadConfig({ GITHUB_API_BASE_URL: 'https://evil.example' }), /GITHUB_API_BASE_URL/, 'checked even when the feature itself is off');
+});
+
+test('the token cannot be shown by serialising, spreading, listing or printing the configuration', () => {
+  const config = loadConfig(GH);
+  const shown = [
+    JSON.stringify(config),
+    JSON.stringify(config.github),
+    JSON.stringify({ ...config }),
+    JSON.stringify({ ...config.github }),
+    JSON.stringify(Object.assign({}, config.github)),
+    JSON.stringify(Object.entries(config.github as object)),
+    Object.keys(config.github as object).join(),
+    util.inspect(config, { depth: null, showHidden: false }),
+    util.inspect(config.github),
+    util.format('%j %O', config.github, config.github),
+    JSON.stringify(structuredClone({ ...config.github })),
+  ].join('\n');
+  assert.ok(!shown.includes(GH_TOKEN), 'the token is not in any printed form');
+  const descriptor = Object.getOwnPropertyDescriptor(config.github, 'token');
+  assert.equal(descriptor?.enumerable, false);
+  assert.equal(descriptor?.writable, false);
+  assert.equal(descriptor?.configurable, false);
+  assert.equal(config.github?.token, GH_TOKEN, 'but the code that makes the request can read it');
+  assert.throws(() => {
+    'use strict';
+    (config.github as { token: string }).token = 'x';
+  }, TypeError);
+  // The helper the tests use makes the same kind of object.
+  const made = makeGithubConfig({ owner: 'a', repo: 'b', token: GH_TOKEN, apiBase: 'http://127.0.0.1:1/' });
+  assert.equal(made.apiBase, 'http://127.0.0.1:1');
+  assert.ok(!JSON.stringify(made).includes(GH_TOKEN));
 });

@@ -29,7 +29,7 @@ import {
 import { kmCheckSection } from '../kmcheck.js';
 import { S, errorText } from '../strings.js';
 import { initTheme, themeControl } from '../theme.js';
-import { button as uiButton, confirmSheet, emptyState, errorState, linkButton, sheet } from '../ui.js';
+import { banner, button as uiButton, confirmSheet, emptyState, errorState, linkButton, sheet } from '../ui.js';
 import { installUndoFlush } from '../undo.js';
 // An empty header text in a table stands for the actions column; a long table gets sortable headers and a filter.
 import { dataTable as table, withSort } from './table.js';
@@ -627,6 +627,56 @@ function usageEditor(record, users, presetOf, done) {
 
 // --------------------------------------------------------------- retention
 
+/** How loud the answer of the check is, by what the server found (the keys are the statuses of S.admin.feedback.status). @type {Record<string, 'ok' | 'warn' | 'bad'>} */
+const CHECK_TONE = { ok: 'ok', token_rejected: 'bad', repo_not_found: 'bad', unreachable: 'warn', not_configured: 'warn' };
+
+/**
+ * The check of the link with GitHub (the feedback form): one read of the repository, never an issue. The answer is written
+ * in place under the button: perform() would reload the tab and wipe it. It is a status line (the icon and the colour of
+ * a banner, and the words) with the facts under it, one to a line.
+ * @returns {HTMLElement}
+ */
+function feedbackCheckCard() {
+  const f = S.admin.feedback;
+  // The answer area is the live region that announces it; the banner inside must not announce it a second time.
+  const answer = h('div', { class: 'feedback-check-result', role: 'status' });
+  /**
+   * @param {'ok' | 'warn' | 'bad'} tone
+   * @param {string} text
+   * @param {string[]} [facts]
+   */
+  const show = (tone, text, facts = []) => {
+    const status = banner({ tone, text });
+    status.removeAttribute('role');
+    setContent(answer, status, facts.length > 0 ? h('ul', { class: 'check-facts hint' }, facts.map((fact) => h('li', { text: fact }))) : null);
+  };
+  const check = uiButton({
+    label: f.check,
+    small: true,
+    onclick: async () => {
+      check.disabled = true;
+      check.textContent = f.checking;
+      setContent(answer);
+      try {
+        /** @type {any} */
+        const r = await post('/api/admin/feedback/check', {});
+        /** @type {string[]} */
+        const facts = [];
+        if (typeof r.repo === 'string') facts.push(f.repo(r.repo));
+        if (typeof r.private === 'boolean') facts.push(f.visibility(r.private));
+        if (typeof r.tokenExpiresAt === 'string') facts.push(f.expires(formatLocal(r.tokenExpiresAt, tz)));
+        show(CHECK_TONE[r.status] ?? 'warn', f.status[/** @type {keyof typeof f.status} */ (r.status)] ?? f.status.unreachable, facts);
+      } catch (err) {
+        show('bad', errorText(/** @type {Error} */ (err)));
+      } finally {
+        check.disabled = false;
+        check.textContent = f.check;
+      }
+    },
+  });
+  return h('section', { class: 'card' }, [h('h2', { text: f.title }), h('p', { class: 'hint', text: f.intro }), h('div', { class: 'actions' }, [check]), answer, h('p', { class: 'hint', text: f.readOnlyNote })]);
+}
+
 async function renderRetention() {
   /** @type {any} */
   const s = await get('/api/admin/retention');
@@ -678,6 +728,7 @@ async function renderRetention() {
         : table(r.backups, [r.file, r.size], s.backups.map((/** @type {{file: string, size: number}} */ b) => [b.file, Math.max(1, Math.round(b.size / 1024))])),
       h('p', { class: 'hint', text: `${r.keep(s.backupKeep)} ${r.backupNote}` }),
     ]),
+    feedbackCheckCard(),
   ]);
 }
 

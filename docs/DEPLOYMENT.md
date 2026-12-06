@@ -400,6 +400,11 @@ Treat a new Caddy minor the same way (edit the `image:` line).
       lists `pre-migrate-v7.db`. On the Account page, *Toegangstokens* makes a token that works on `/api/v1/status`
       until it is revoked, and *Agendalink maken* gives an `https://` calendar address that *Nieuwe link maken*
       replaces at once (section 18).
+- [ ] After an update from the version with access tokens: nothing is migrated (no new `pre-migrate` file). With
+      `GITHUB_TOKEN` and `GITHUB_REPO` still empty there is no *Feedback* row under Meer. After you fill in both
+      (section 18, *Feedback to GitHub*) and run `docker compose up -d`: the admin Retention tab's *Controleer
+      GitHub-koppeling* says the link works, and one *Bug* from *Meer > Feedback* appears as an issue
+      `{your name} - {title}` with the labels `bug` and `via-app`. Close that test issue.
 - [ ] **Login speed:** run this (an unknown user still pays for one password hash).
       If it takes clearly more than 0.5 s, set `SCRYPT_P=1` (or 2) in `.env` and
       run `docker compose up -d`; existing passwords keep working.
@@ -425,6 +430,9 @@ Treat a new Caddy minor the same way (edit the `image:` line).
 | Old data is not deleted and `docker compose logs app` shows `maintenance.error` with `"step":"purge"` | The purge could not store a monthly total, so it deleted nothing (it is one transaction) and retries every 30 minutes; the daily backup is still written. The `message` says why (a full disk is the usual cause). Fix that and it recovers by itself; restoring `pre-migrate-v6.db` is the way back (section 18). |
 | The Account page says this browser's push service is not supported | Only Google (Chrome, Edge, Android), Apple, Mozilla and Microsoft push services are used (section 18). |
 | A calendar app says the address does not work, or the token API answers 401 or 404 | The calendar address was replaced or turned off (*Nieuwe link maken* kills the old one at once), the person was deactivated, or the address is not the `https://` one. A token answers 401 when it was revoked, its owner was deactivated or an admin reset their password. Both answer 429 after 30 failed attempts from one address in 15 minutes; that clears by itself (section 18). |
+| A person sees "De koppeling met GitHub is niet meer geldig. Vraag een admin die te vernieuwen", or the admin check says "GitHub neemt het token niet aan" (*token refused*) | The fine-grained token in `.env` expired, was revoked or is wrong. Make a new one with **Issues: Read and write** for this repository only, replace `GITHUB_TOKEN`, `docker compose up -d` (section 18, *Feedback to GitHub*). `docker compose logs app \| grep feedback.failed` shows the status. |
+| Feedback says the repository was not found, but it exists | `GITHUB_REPO` is mistyped, or the repository is private and the token has no access to it (GitHub answers 404 for both). Check `docker compose exec app printenv GITHUB_REPO` and the token's *Repository access*. |
+| The container stops at start with "GitHub feedback needs GITHUB_TOKEN and GITHUB_REPO together" | Only one of the two is filled in in `.env`, so the container keeps restarting and the site shows an error until you fix it. Fill in both or empty both. On your own computer: an exported `GITHUB_TOKEN` (the GitHub CLI sets it) without `GITHUB_REPO` does the same to `npm run dev`; `unset GITHUB_TOKEN`. |
 | Times look an hour off | `HOUSEHOLD_TZ` is wrong in `.env`; times are shown in that zone whatever the phone is set to. |
 | Disk is filling up | `docker system df` shows where. Container logs are capped at 3 x 10 MB each; old images and build cache are the usual cause: `docker image prune -f` and `docker builder prune -f`. Do not prune volumes (`docker volume prune`, `docker system prune --volumes`): with the stack down they can remove the database volume. |
 
@@ -1074,7 +1082,7 @@ No existing table, row or index is changed. The same rules apply as for the earl
 - If you come from an older version than v7, the app upgrades straight to v8 in one start and writes only the copy
   of the version it found.
 - The phones pick up the new Account cards by themselves: the app files are cached under a new name
-  (`car-static-v10`), so the old copy is dropped the next time the app is opened with a connection.
+  (`car-static-v11`), so the old copy is dropped the next time the app is opened with a connection.
 
 **What it does** (the contract is in [API.md](API.md)).
 
@@ -1131,11 +1139,105 @@ Home Assistant and Google Apps Script (the examples in [API.md](API.md) were nev
 reader on the new cards, a running Caddy writing redacted lines, Docker and the live database (the upgrade is tested
 on synthetic v7 files and a v7 backup).
 
+### Feedback to GitHub (no database change)
+
+**Updating from the version with access tokens and the calendar feed.** There is no migration: the schema stays
+at v8, no `pre-migrate` copy is written, and a backup holds nothing of this. The feature is **off** until you fill in
+two settings. Everything below is about switching it on.
+
+What it does: **Meer > Feedback** lets any signed-in person choose *Bug* or *Idee*, type a title (3 to 120
+characters) and a description (up to 5000), and press *Versturen*. While they wait, the server creates an **issue in
+your repository, under your account**, with the title `{display name} - {title}`, the label `bug` or `enhancement`
+plus `via-app`, and a body with the description and a small context block (type, display name, app version, screen,
+browser and system family, UTC time; never an e-mail address, user name, IP address, session or raw user agent). The
+person gets a thank-you with a link. Nothing is stored in the app: not the text, not the issue number.
+
+**1. Create the label first.** In the repository: *Issues > Labels > New label*, name `via-app`. `bug` and
+`enhancement` exist in a new repository; the app never creates a label. What GitHub does with an issue that names a
+label that does not exist was **not verified** (its documentation does not say), so make it before the first report.
+
+**2. Create a fine-grained token** (GitHub: *Settings > Developer settings > Personal access tokens > Fine-grained
+tokens > Generate new token*):
+
+- *Resource owner*: your account (or the organisation that owns the repository).
+- *Repository access*: **Only select repositories**, and pick **this repository only**.
+- *Repository permissions*: **Issues: Read and write**. Nothing else (GitHub adds Metadata: Read-only by itself).
+- *Expiration*: set one, and keep it short (90 days, say). The token stops working that day: put the date in a
+  calendar now. A token without an expiry is a standing key to your repository for as long as the droplet exists.
+
+**3. Put both in `.env` on the droplet and recreate the container:**
+
+```bash
+# in the folder with docker-compose.yml; edit with nano .env
+GITHUB_REPO=your-account/your-repository
+GITHUB_TOKEN=github_pat_...
+docker compose up -d        # recreates the container, so the new .env is read (a plain restart is not enough)
+```
+
+Never paste the token into chat, a commit, an issue or a screenshot, and do not `cat .env`, `docker inspect` or
+`docker compose config` (without `--quiet`) in a shared screen: they print it too. Exactly
+one of the two set is a start-up error (the container stops and `docker compose logs app` says which variable is
+missing, never its value; until you fix it the container keeps restarting and the site shows an error, so read
+`docker compose logs --tail 20 app` right after `docker compose up -d`); `GITHUB_REPO` must be written `owner/name`.
+To check what the container got without
+printing the token: `docker compose exec app printenv GITHUB_REPO`.
+
+**4. Check the link.** Admin page > **Retention** tab > **Controleer GitHub-koppeling**. It makes one *read* of the
+repository (never an issue) and says *works*, *token refused*, *repository not found* or *not reachable*, whether
+the repository is public or private, and, when GitHub reports it, the day the token expires. A read **cannot prove
+that the token may write issues** (Issues: Read and write); that shows at the first real report. So send one yourself
+(*Feedback*, type *Bug*, title `Test`) and close the issue afterwards. The check is limited to 6 an admin in 5 minutes.
+
+**When the token expires or is revoked.** People see *"De koppeling met GitHub is niet meer geldig. Vraag een admin
+die te vernieuwen"* and keep their text in the form. `docker compose logs app | grep feedback.failed` shows lines like
+`{"event":"feedback.failed","kind":"bug","reason":"feedback_github_denied","status":401}` (the status and a code, never
+GitHub's own text or what was typed; an extra `error` field with the name of an error, never its message, would mean a defect in the app and not an answer of GitHub), and the admin check says *token refused*. Make a new token (step 2), replace
+`GITHUB_TOKEN` in `.env`, `docker compose up -d`, and revoke the old one on GitHub.
+
+**This repository is public, so what people type is public.** The display name of the person (not their user name)
+is in the issue title, and the title and description are readable by everybody. The form says so before it is sent
+(*"kunnen voor iedereen zichtbaar zijn"*), and tells people not to put passwords or personal data in it. If that is
+not acceptable for your household, use a private repository (next paragraph).
+
+**Moving to a private repository is configuration only:** change `GITHUB_REPO` (and give the token access to that
+repository, step 2) in `.env` and run `docker compose up -d`. Nothing in the app changes: the notice before sending
+is worded so that it stays true, and the admin check shows *privé*. The link that people get after sending then opens
+only for people with access to that repository (anybody else sees a 404 page on GitHub). A private repository that the
+token cannot see is answered by GitHub with 404, so the check reports *repository not found* for it too.
+
+**Limits, all in the memory of the one app process** (they start again at zero after a restart, and two app
+containers would each have their own): 5 sends per person per hour (a send that failed at GitHub counts; a form that
+was refused or a repeat does not), 30 per day for the household, and the same person sending the same type, title and
+description within 10 minutes gets the first issue back instead of a second one (`duplicate`). A person over a limit
+sees a Dutch sentence and nothing is sent.
+
+**The name `GITHUB_TOKEN` is also what the GitHub CLI and Codespaces export.** The container reads it from `.env` (via
+`env_file`), not from your shell. But `npm run dev` and `npm run cli` read the process environment: an exported
+`GITHUB_TOKEN` without `GITHUB_REPO` stops them with *GitHub feedback needs GITHUB_TOKEN and GITHUB_REPO together*.
+Unset it in that shell (`unset GITHUB_TOKEN`) or set both. The smoke test and the browser suite clear all of
+`GITHUB_TOKEN`, `GITHUB_REPO` and `GITHUB_API_BASE_URL` themselves, so they never use yours, and no workflow in CI has
+a secret for this. (`GITHUB_API_BASE_URL` is a test-only setting that accepts only `https://api.github.com` or plain
+`http` on this machine; do not set it in `.env`.)
+
+**What the tests did and did not do.** The code talks to GitHub only through one function that the tests replace;
+the smoke test and the browser suite run against a stand-in on `127.0.0.1` (`scripts/github-stand-in.mjs`) with a made-up
+token. No real issue was ever created.
+
+**Not verified** (nothing here ran against the real GitHub): that your real token creates an issue and what the
+issue looks like on GitHub; what GitHub does with a label that does not exist; whether a title that contains something
+that looks like a reference is shown as a link (the app refuses titles with `@name`, `#123` or `GH-123` so it never
+has to find out); whether and in which format GitHub sends the token's expiry date (the app shows it only when the
+header is there and parses); whether an inaccessible private repository is answered 404 or 401; whether GitHub's own
+(secondary) rate limits stop an issue now and then (the app answers *wait a moment*); and how this looks and feels on
+a real phone and with a screen reader.
+
 ### Switching things off
 
 - Reminders and every other push (a new fill-up, and everything somebody else does on your behalf):
   `PUSH_ENABLED=false` in `.env`, then `docker compose up -d`.
 - Tikkie: empty the three variables.
+- Feedback to GitHub: empty `GITHUB_TOKEN` and `GITHUB_REPO` in `.env`, then `docker compose up -d`; the row under Meer
+  disappears and nothing is sent. Then revoke the token on GitHub.
 - Access tokens and calendar links have no global switch: revoke the tokens in the admin Users tab and have each
   person press *Link uitzetten* (a follow-up would be one setting that switches both off).
 - Nothing else needs a rollback; fuel costs, drafts, traffic tickets, the kilometre check and the Car tab are simply not used

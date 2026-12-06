@@ -7,7 +7,7 @@
 // It also shows the reminder notifications the server pushes (see the end of this file).
 // Keep PRECACHE equal to the files in public/ (test/pwa.test.ts checks this).
 
-const CACHE = 'car-static-v10';
+const CACHE = 'car-static-v11';
 
 const PRECACHE = [
   '/',
@@ -37,6 +37,7 @@ const PRECACHE = [
   '/views/tickets.js',
   '/views/stats.js',
   '/views/car.js',
+  '/views/feedback.js',
   '/views/account.js',
   '/views/integrations.js',
   '/views/home.js',

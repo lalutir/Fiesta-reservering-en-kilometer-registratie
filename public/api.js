@@ -3,7 +3,7 @@ import { flushPending } from './undo.js';
 
 /** @typedef {{ id: number, username: string, displayName: string }} UserRef */
 /** @typedef {{ id: number, username: string, displayName: string, role: 'admin' | 'member', active: boolean, createdAt: string }} User */
-/** @typedef {{ user: User, timeZone: string, windowMonths: number, serverTime: string }} Session */
+/** @typedef {{ user: User, timeZone: string, windowMonths: number, serverTime: string, feedback?: boolean }} Session feedback: the server can send feedback to GitHub */
 /** @typedef {{ edit: boolean, cancel: boolean, approve: boolean, decline: boolean }} ReservationCan */
 /**
  * @typedef {object} Reservation
@@ -267,6 +267,7 @@ import { flushPending } from './undo.js';
  * @property {() => Promise<void>} refresh re-render the current view
  * @property {Toast} toast an action adds one button to the message (Ongedaan maken)
  * @property {(quiet?: boolean) => Promise<void>} signedOut show the sign-in screen (quiet = no "session ended" notice)
+ * @property {string} [lastScreen] the name of the last screen the person was on (not Meer or Feedback), sent with feedback
  */
 
 export class ApiError extends Error {

@@ -766,3 +766,48 @@ admin.tokens.revokeLabel (function 2)
 admin.tokens.confirmRevoke (function 2)
 admin.tokens.revokedToast
 errors.too_many_tokens
+nav.feedback
+more.sub.feedback
+feedback.title
+feedback.intro
+feedback.notice
+feedback.type
+feedback.types.bug
+feedback.types.idea
+feedback.typeHint.bug
+feedback.typeHint.idea
+feedback.titleLabel
+feedback.titleHint
+feedback.description
+feedback.descriptionHint
+feedback.counter (function 2)
+feedback.counterOver (function 3)
+feedback.send
+feedback.sending
+feedback.sent
+feedback.sentAgain
+feedback.view
+feedback.notConfigured
+feedback.notConfiguredHint
+admin.feedback.title
+admin.feedback.intro
+admin.feedback.check
+admin.feedback.checking
+admin.feedback.status.ok
+admin.feedback.status.token_rejected
+admin.feedback.status.repo_not_found
+admin.feedback.status.unreachable
+admin.feedback.status.not_configured
+admin.feedback.repo (function 1)
+admin.feedback.visibility (function 1)
+admin.feedback.expires (function 1)
+admin.feedback.readOnlyNote
+errors.feedback_not_configured
+errors.feedback_github_denied
+errors.feedback_github_busy
+errors.feedback_repo_unavailable
+errors.feedback_rejected
+errors.feedback_unavailable
+errors.feedback_hour_limit
+errors.feedback_day_limit
+fieldErrors.has_reference

@@ -2052,3 +2052,46 @@ figure.chart {
     color: HighlightText;
   }
 }
+
+/* Feedback (Meer): one form, and under it what the send led to. On a wide screen the form is not stretched across the page. */
+.feedback-view .card,
+.feedback-view .feedback-result {
+  max-width: 40rem;
+}
+.feedback-notice {
+  margin: var(--s-3) 0;
+}
+.feedback-result .banner {
+  margin-top: 0;
+}
+.feedback-result a {
+  font-weight: 600;
+}
+/* A send ends on the thank-you (it takes focus, which also scrolls it into view): the sticky top bar must not cover it. */
+.feedback-result {
+  scroll-margin-top: calc(3.25rem + env(safe-area-inset-top) + var(--s-3));
+}
+/* The counter under a hint: a line of its own (it no longer wraps in the middle of the sentence), digits of equal width. */
+.feedback-view .counter {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+.feedback-view .counter.over {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Admin, Retention: the answer of the GitHub check is a status line with the facts under it. */
+.feedback-check-result {
+  margin-top: var(--s-3);
+}
+.feedback-check-result:empty {
+  display: none;
+}
+.feedback-check-result .banner {
+  margin: 0;
+}
+.check-facts {
+  margin: var(--s-2) 0 0;
+  padding-left: var(--s-5);
+}
