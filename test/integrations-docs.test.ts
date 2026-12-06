@@ -54,12 +54,12 @@ test('the guide has the v8 upgrade in section 18: the copy written first, the wa
     'including every access token and calendar link',
     'delete `pre-migrate-v7.db` first',
     'upgrades straight to v8 in one start',
-    '(`car-static-v10`)',
+    '(`car-static-v11`)',
   ]) assert.ok(text.includes(needle), `the subsection says "${needle}"`);
 
   // The cache name it quotes is the one the service worker has, and the file it names is the one the migration writes.
   const cache = /const CACHE = '([^']+)';/.exec(read('public/sw.js'))?.[1];
-  assert.equal(cache, 'car-static-v10', 'the service worker has the cache name the guide promises');
+  assert.equal(cache, 'car-static-v11', 'the service worker has the cache name the guide promises');
   assert.ok(read('src/db.ts').includes('pre-migrate-v'), 'the copy has the pre-migrate-v<from> name');
 
   // "(section N)" in the subsection points at a heading that exists.

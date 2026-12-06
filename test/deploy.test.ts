@@ -302,10 +302,13 @@ test('.env.example is complete, free of secrets, and accepted by the config load
   const active: Record<string, string> = {};
   for (const m of raw.matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)) active[m[1] as string] = (m[2] as string).trim();
 
-  for (const name of ['DOMAIN', 'HOUSEHOLD_TZ', 'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BACKUP_KEEP_DAYS', 'STATS_RETENTION_MONTHS']) {
+  for (const name of ['DOMAIN', 'HOUSEHOLD_TZ', 'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BACKUP_KEEP_DAYS', 'STATS_RETENTION_MONTHS', 'GITHUB_TOKEN', 'GITHUB_REPO']) {
     assert.ok(name in active, `${name} is in .env.example`);
   }
   assert.equal(active['STATS_RETENTION_MONTHS'], '24', 'the example shows the default for how long monthly totals are kept');
+  // The feedback form is off until the owner fills in both: the committed example holds neither a token nor a repository.
+  assert.equal(active['GITHUB_TOKEN'], '');
+  assert.equal(active['GITHUB_REPO'], '');
   for (const [name, value] of Object.entries(active)) {
     if (/PASSWORD|SECRET|TOKEN|KEY/.test(name)) assert.equal(value, '', `${name} must be empty in the committed example`);
   }
@@ -356,6 +359,8 @@ test('no private key or well-known API token is in any file that could be commit
     ['AWS access key id', /\bAKIA[0-9A-Z]{16}\b/],
     ['DigitalOcean token', /\bdo[opr]_v1_[a-f0-9]{64}\b/],
     ['GitHub token', /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
+    // The fine-grained personal access token of the feedback form (GITHUB_TOKEN): github_pat_ and a long random tail.
+    ['GitHub fine-grained token', /\bgithub_pat_[A-Za-z0-9_]{22,}\b/],
     ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
     ['Anthropic/OpenAI style key', /\bsk-[A-Za-z0-9_-]{32,}\b/],
     // A personal access token of this app (src/tokens.ts): pat_ and 43 base64url characters. The docs show placeholders.

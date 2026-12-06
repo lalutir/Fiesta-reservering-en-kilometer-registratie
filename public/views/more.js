@@ -1,6 +1,6 @@
 import { get } from '../api.js';
 import { h } from '../dom.js';
-import { ADMIN_ITEM, SECONDARY } from '../nav.js';
+import { ADMIN_ITEM, placesUnderMeer } from '../nav.js';
 import { S } from '../strings.js';
 import { themeCard } from '../theme.js';
 import { button, listRow } from '../ui.js';
@@ -26,7 +26,7 @@ export async function render(app) {
     // the count is a convenience
   }
   const subs = /** @type {Record<string, string>} */ (S.more.sub);
-  const rows = SECONDARY.map((item) =>
+  const rows = placesUnderMeer(app.session).map((item) =>
     listRow({
       title: item.label,
       sub: subs[item.name],

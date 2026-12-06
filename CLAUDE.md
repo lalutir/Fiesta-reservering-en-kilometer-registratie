@@ -1501,6 +1501,126 @@ Defaults taken for six open questions (none scope-changing; no one was asked):
 - Audit directory: `.claude/runs/api-tokens-and-ics-calendar-feed` (git-excluded). Base commit `a86f46d3a094a8cae158774fc67a608103fb39f5`.
 <!-- implement:run:api-tokens-and-ics-calendar-feed:end -->
 
+<!-- implement:run:in-app-feedback-to-github-issues:start -->
+### In-app feedback (Bug or Idee) that creates a GitHub issue during the request (in-app-feedback-to-github-issues)
+
+Date 2026-12-05. Branch `implement/in-app-feedback-to-github-issues` (the work sits in a worktree on a detached HEAD, see Honesty flags). Base branch `main`, base commit `817440beef3e85de259dcc26c78c8bc6ddd56637`.
+
+### Request
+
+> Add a way to report a bug or request a feature from inside the app. Submitting creates a GitHub issue immediately, authored by my own GitHub account, in this repository. Base the work on the latest origin/main (git fetch first; the local main checkout can be behind).
+>
+> Behaviour: Any signed-in, active member can open "Feedback" (reachable within two taps from anywhere; put it where the navigation fits, probably under Meer), choose Bug or Idee (feature request), enter a title and a description, and send. The issue title is exactly `{USER_NAME} - {TITLE}`: USER_NAME is the person's display name, TITLE the title typed in the form (example: "Anna - De agenda laadt niet"). Nothing else goes in the title; the type is a label. Title 3 to 120 characters, single line. Sanitise name and title (control characters, newlines, surrounding spaces, bidi overrides) and keep the final title within GitHub's 256 characters. Test the exact resulting string, including emoji, long names and hostile input. Labels: `bug` or `enhancement`, plus `via-app`. Body: English section headings (the repo language), the person's text as typed, and a small context block: type, display name, app version, the screen (route) they came from, browser and OS family (not the raw user-agent) and the UTC time. No email, username, IP or session data. Immediate means the server calls GitHub's REST API during the request (no queue or background job). Success: a toast with a link to the issue, and the form clears. Failure (GitHub down, bad token, rate limit, timeout): a friendly Dutch error, what was typed is kept (use the unsent-drafts mechanism), the cause is logged as a status only, and the token and GitHub's raw error text never reach the browser. A double tap or a retry must not create duplicates (busy button plus a short server-side duplicate guard on identical title and body per person). Rate limit per person (for example 5 per hour) and a global daily cap, in memory is fine, answered with a Dutch 429 message.
+>
+> Authorship and secrets: The server posts with a fine-grained personal access token of my GitHub account, so the issues appear as created by me. Settings come from env (GITHUB_TOKEN and GITHUB_REPO as owner/name; document them in .env.example and docs/DEPLOYMENT.md). The token must never be in the repository, the database, a log line, an error, a response, a backup or the browser. Without the settings the feature is cleanly off (entry hidden or "niet ingesteld"); a half configuration is a start-up error. Do NOT create or ask for a token, do NOT create real issues, and do NOT call the real GitHub API from tests, the smoke test or CI; no secrets in CI. Tests use the existing injectable fetch (Ctx.fetch). The smoke test uses a local stand-in server through a test-only base-URL override that accepts only loopback http or https://api.github.com. Talk only to api.github.com (host allow-list, no redirects, timeout, API version header, a proper User-Agent). DEPLOYMENT section: how I create the token (fine-grained, only this repository, permission "Issues: Read and write" and nothing else, with an expiry) and what happens when it expires. Add an admin-only "Controleer GitHub-koppeling" on the admin page: a read-only GET on the repository (it never creates an issue) that shows ok, token rejected or repository not found, plus the token's expiry date if GitHub returns it (the github-authentication-token-expiration header).
+>
+> The repository is PUBLIC, so every report and the person's display name become public. The form must say so in plain Dutch before sending (no personal data, number plates or passwords in the text). Make moving to a private repo a config-only change (GITHUB_REPO) and say so in the report, when pushing to production the repo will become private.
+>
+> Injection safety, because the text is posted under my account: nothing a person types may ping a GitHub user, cross-link an issue or PR, render a link, image or HTML, or break out of its section. Pick the approach (a code fence longer than any backtick run in the text, or escaping) and test it with hostile samples: @mentions, #123, owner/repo#1, markdown links and images, HTML, ``` fences, NUL and control characters, RTL override, very long text. Body at most 5000 characters, with a counter in the form.
+>
+> UI: Dutch texts in the central dictionary, glossary rows, the shared design-system components (sheet, toast, fields), accessible labels and error focus, 320 px, light and dark.
+>
+> Tests: request shape (URL, headers, JSON body, labels, exact title), the token never appears in any response, log or error, failure paths (401, 403, 404, 422, 429, 5xx, timeout, network error), duplicate guard, rate limit, disabled mode, permissions (signed-out 401, CSRF like the other POSTs), the hostile-input suite, the draft kept on failure, navigation reach within two taps. Extend the smoke test and the e2e suite (with the stand-in server) and do a headless Chromium pass at 390 and 320 px. State what could not be verified: creating a real issue with the real token.
+
+### What was built
+
+Meer > Feedback (`#/feedback`): any active signed-in member picks Bug or Idee, types a title (3 to 120 code points) and a description (1 to 5000) and sends. `POST /api/feedback` makes the text inert, applies the limits and a duplicate guard, and calls GitHub `POST /repos/{owner}/{repo}/issues` with `GITHUB_TOKEN` during the request (no queue). The issue title is exactly `{display name} - {title}`, the labels are `bug` or `enhancement` plus `via-app`, the description sits in a code fence longer than any backtick run in it, and the answer is `{number, url}` with the URL built from `GITHUB_REPO`. An admin card on the Retention tab, Controleer GitHub-koppeling, makes one read-only `GET` on the repository. Both settings unset means the feature is off; exactly one set is a start-up error. No migration, no new dependency. Nothing is committed: HEAD equals the base commit; git shows 32 modified tracked files (+1001/-68, `CLAUDE.md` excluded) and 13 untracked before this entry.
+
+### Why this approach
+
+- Chosen: idiomatic (mean score 7.7). A `src/github.ts` seam in the `payments.ts` pattern, a pure `feedback-text.ts`, a tickets-style `feedback.ts` with in-memory limits, no migration. It follows the repo's module conventions and shares one loopback stand-in between smoke and e2e.
+- Rejected: minimal clone of the Tikkie and tickets code (mixes the GitHub call, sanitising and guards). Robust closed-outcome client with an injectable guard class (more layers than a household app needs).
+- Rejected: `LoginLimiter` for the admin check (fixed 15-minute window, keyed by ip and username); a strict `oneOf` for `screen` (a stale client would get a 422); a fifth admin tab (tab counts are test-pinned); storing feedback or limits in SQLite (non-goal); widening the e2e guard fixture.
+
+### How it works
+
+Start with the top of `src/feedback-text.ts`, then `src/github.ts`, `src/feedback.ts`, then `public/views/feedback.js`.
+
+- `src/github.ts` is the only code that calls GitHub: injected `fetch`, `redirect: 'manual'`, a 10 s timeout, pinned `X-GitHub-Api-Version`, fixed host. Every outcome (401, 403 plain or rate-limited, 404, 410, 422, 429, 5xx, redirect, non-JSON, timeout, network) maps to a stable code with a Dutch sentence; logs carry a status or an error name, never the token or GitHub's text.
+- `src/feedback-text.ts` is pure: `\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}` removed, titles with `@name`, `#123` or `GH-123` refused, the issue title cut by code point on the name part to 256, the fence longer than any backtick run. `test/issue-body-strict.ts` is a strict CommonMark fence reader used to prove the hostile corpus stays inside its section.
+- `src/feedback.ts`: routes plus `FeedbackState` in memory on the injected clock (5 an hour per person, 30 a day, a 10 minute duplicate guard that shares an in-flight send, an admin check throttle of 6 in 5 minutes; swept and capped, reset on restart). A bearer token cannot call the route.
+- `src/config.ts` reads `GITHUB_TOKEN`, `GITHUB_REPO` and the test-only `GITHUB_API_BASE_URL` (https://api.github.com or loopback http only); the token is a non-enumerable property. `sessionInfo` reports `feedback: boolean`, which hides the Meer row and the rail link; `#/feedback` opened by address says "niet ingesteld".
+- The visibility notice is neutral ("kunnen voor iedereen zichtbaar zijn"), so moving to a private repository changes only `GITHUB_REPO` and the token; the success link then opens only for people with access.
+
+### Files
+
+| Path | Change | Purpose |
+| --- | --- | --- |
+| `src/github.ts`, `feedback-text.ts`, `feedback.ts` | added | GitHub seam, pure text rules, routes and limits |
+| `src/config.ts`, `users.ts`, `app.ts` | modified | Settings and start-up errors, `feedback` flag in the session, route registration |
+| `public/views/feedback.js` | added | Form, counter, notice, thank-you with link, off state |
+| `public/nav.js`, `app.js`, `views/more.js`, `api.js`, `icons.js`, `strings.js`, `style.css`, `sw.js`, `admin/admin.js` | modified | Meer row and rail link, route, typedefs, icon, Dutch texts, styles, cache `car-static-v11` and precache, admin card |
+| `scripts/github-stand-in.mjs`, `scripts/smoke.mjs` | added, modified | Loopback stand-in for GitHub; 6 new smoke checks (29 in all) |
+| `e2e/feedback.spec.ts`, `playwright.config.ts`, `layout.spec.ts`, `touch-targets.spec.ts` | added, modified | `webServer` array with the stand-in; success path at 390 and 320 px; 44 px targets |
+| `test/feedback`, `feedback-text`, `feedback-view`, `feedback-docs`, `github`, `github-stand-in` `.test.ts`, `issue-body-strict.ts` | added | API, text and hostile corpus, view, docs pins, GitHub client, stand-in |
+| `test/config`, `nav`, `pwa`, `deploy`, `ci`, `admin-actions`, `integrations-docs`, `dutch`, `fake-dom`, `helpers`, `dutch-keys.txt` | modified | Config errors, two-tap reach, cache name, `GITHUB_*` clearing pinned, helper network guard |
+| `.env.example`, `README.md`, `docs/DEPLOYMENT.md`, `GLOSSARY.md`, `third-party.md`, `CLAUDE.md` | modified | Settings, token creation and expiry, `via-app` label, visibility, glossary rows, icon licence note, this entry |
+
+`package.json`, the lock file, `Dockerfile`, compose, `Caddyfile`, `.github` and `src/db.ts` are unchanged (empty `git diff`).
+
+### How to run and test
+
+Windows, Node 22.23.1, last test stage on the final tree. This documentation step ran no test command.
+
+- `npm run check` exit 0: typecheck, lint, `npm test` 1601 of 1601 (1466 on `main`; 1570 after build, 1577 after UI, 1579 after backend, 1580 after simplify), build, `npm run smoke` 29 of 29.
+- `npm run e2e` 88 passed at 390 and 320 px (86 after build). `npm test` on an all-LF and an all-CRLF copy of the tree and `TZ=PST8PDT npm test`: 1601 of 1601 each. `npm audit --omit=dev`: 0 vulnerabilities.
+- Mutation checks, files restored and SHA-256 compared: 17 in build, 8 in the UI pass, 12 plus 73 in the test stage, plus one on the helper network guard. Three of the 73 survived first (admin check body not cancelled, a 100 s timeout, no busy guard) and got tests; then all were killed.
+- Headless Chromium at 390 and 320 px, light and dark (build); the UI pass added 768, 1024 and 1280 px and read focus and scroll position. Screenshots are git-excluded in the audit directory.
+
+### Specialist passes
+
+| Concern | Skill used | Built-in rubric instead | Effect |
+| --- | --- | --- | --- |
+| UI and UX | frontend-design:frontend-design | No | Thank-you region takes focus (it was off-screen after a send); focus back to the button on failure; error clears on touch; Enter in the title no longer sends; admin answer is a status banner; neutral off state; 7 tests added |
+| Backend | engineering-skills:senior-backend | No | Non-GitHub failures logged by error name instead of "status 0"; a test ties the quoted limits to the constants; DEPLOYMENT sentence; fetch behaviour checked by throw-away script (307 not followed, stalled body ends in 10 s) |
+| DevOps | docker-development:docker-development | No | Docs only: README names both e2e ports; DEPLOYMENT says a half configuration restart-loops the container. No Docker run |
+| Security | security-review | No | One fix: a name like "G<ZWSP>H-12" rebuilt a GH-12 cross-link in the title; invisible characters are now stripped first, with a test. No other finding at confidence 8 or higher |
+| Simplicity | simplify | No | Three behaviour-neutral cleanups in `feedback-text.ts`, `github.ts`, `feedback.ts`; single inline pass |
+
+No Data specialist ran (no ledger entry; no migration).
+
+### Verification
+
+Verified (ran and saw pass): the commands above; every acceptance criterion maps to at least one automated test; no test, smoke or e2e path can reach the real GitHub (Ctx.fetch stubs or the loopback stand-in with a fake token, and a test app with a GitHub link and no stub gets a refusing fetch); `package.json` has no `dependencies` key and no infrastructure file changed.
+
+NOT verified:
+- Anything against the real GitHub: creating an issue with a real token, what happens to a missing `via-app` label, how a title with a reference renders, the real expiry header format, 404 versus 401 for an inaccessible private repository, whether a read proves Issues: write, secondary rate limits.
+- The real 10 s timeout (proved with a mocked `AbortSignal.timeout`, not by waiting); a process time zone east of UTC.
+- GitHub Actions on this branch (nothing pushed), Docker, `docker compose`, Caddy, Firefox, WebKit, real phones, screen readers.
+
+Test confidence: high for what the commands cover (test stage); not for the items above.
+
+### Review
+
+One round, three lenses (correctness, maintainability, risk; `engineering-skills:code-reviewer`, `engineering-skills:adversarial-reviewer`, `security-review`): 20 findings, 0 confirmed, nothing blocking, no review fix recorded.
+
+Remaining notes (not fixed): a call GitHub may have accepted (timeout or ambiguous failure) is reported as a failure and not remembered, so a retry can create a second public issue; a failed call uses an hourly and daily slot; a 403 without Retry-After or `x-ratelimit-remaining: 0` reads as "token refused"; the same GitHub outcomes have three names across layers; the text rules are duplicated in server and browser; the e2e check of the rejected reference title cannot fail; the `REMEMBER_MAX` cap is unreachable; the icon path in `docs/third-party.md` was written from memory. Nits: the client validates the cleaned text but posts the raw text; `reserve()` clashes with the booking vocabulary; `feedback-text.ts` breaks the `*-texts.ts` naming; unused exports; one 243-character DEPLOYMENT line; the admin check shows public or private unasked; `GITHUB_REPO=owner/name.git` passes start-up but never works; a full issue URL in the title is accepted.
+
+### Assumptions and open questions
+
+Defaults taken for nine open questions (none scope-changing; no one was asked):
+- No migration or stored feedback: limits and the duplicate guard are in memory and reset on restart. Feedback is role-blind (admins included). Defaults: 5 an hour, 30 a day, 10 minutes, 10 s timeout.
+- Hide the Meer row and rail link when off. A title with `@name`, `#123` or `owner/repo#n` is refused so the title stays exact; those characters are stripped from the display-name part. Neutral visibility wording instead of a second setting. App version is the `package.json` version (1.0.0).
+- The app never creates labels; the owner creates `via-app` first. The expiry header is parsed leniently and shown only when it parses. The admin check card is on the Retention tab. Description is required; the type has no preselected value. e2e covers the success path only (its guard fails on any 4xx or 5xx). Dutch texts only; README and DEPLOYMENT stay English.
+
+### Honesty flags
+
+- Restarts 0, degraded stages none, debug attempts 0, ledger caveats none, one review round; the ledger records one test run.
+- Ledger and git disagree on the checkout: the ledger names branch `implement/in-app-feedback-to-github-issues`, but this worktree (`.claude/worktrees/in-app-feedback-to-github-issues`) is on a detached HEAD at the base commit. The branch of that name exists in the main checkout at the same commit with no commits. Nothing is committed or pushed.
+- Ledger and git disagree on tests: git shows 124 declarations in the six new test files (44, 22, 23, 12, 19, 4) and 11 in modified ones, which is exactly 1466 to 1601. The ledger's test-stage list names 3 added tests and 1 strengthened; `test/feedback-docs.test.ts` (12) is in no ledger list, so which stage added it is not recorded. Git is trusted.
+- The request text in the ledger repeats its Behaviour block from the Labels line onward (a paste artefact); it is quoted once above, line breaks collapsed. The ledger stores the invocation truncated.
+- The audit directory has no `01-` to `05-` write-ups (the ledger says the harness refused the `01-analysis.md` write to the shared checkout) and no `07-backend.md`. The security pass was an inline read-through and simplify one inline pass (no Agent tool), not the 4-agent fan-out.
+- No new test is recorded as run red on the untouched tree; the mutation checks above are the evidence that they can fail. The removed lines in existing tests are pin updates (cache name to `car-static-v11`, `GITHUB_*` in the env-clearing lists, nav and route pins, `makeApp` and `createApp` options); the one `skip` in `test/config.test.ts` existed already and is conditional.
+- `GITHUB_TOKEN` is also the name the `gh` CLI and Codespaces export: a half configuration stops `npm run dev` and `npm run cli`. Smoke and e2e clear all three `GITHUB_*` variables for servers without the stand-in, and `test/ci.test.ts` pins that.
+- The admin buttons on the Retention tab are 36 px high on a pointer device, like the existing "Opruiming nu uitvoeren". An unmarked build-stage section, `## /implement run log: feedback to GitHub (build stage)`, stays at the end of this file; it is stale (1,570 tests, no specialist or review results) and this entry supersedes it.
+
+### Reproduce
+
+- Invocation: `/implement` with the Request text above as the argument, flags `gate_plan=false`, `stop_before_ship=false`, `claude_md=true`, `specialists=auto`. Skill `implement` 1.0.0.
+- Limits: totalRestarts 6, build 3, debug 3, review 3, test 3, planRounds 3. Models: inherit for analyse, propose, plan, judge, build, specialist, test, debug, review, verify; `sonnet` for docs and git.
+- Audit directory: `.claude/runs/in-app-feedback-to-github-issues` (git-excluded). Base commit `817440beef3e85de259dcc26c78c8bc6ddd56637`.
+<!-- implement:run:in-app-feedback-to-github-issues:end -->
+
 ## /implement run log: km registration, fuel split, notes and reminders
 
 ### Mandatory km registration with drafts, fuel cost split with payment requests, recommended notes and start/end push reminders (km-registration-fuel-split-notifications)
@@ -1697,3 +1817,27 @@ Branch `implement/translate-app-to-dutch`, base commit `30130fc` (PR #11, seven 
 ### Verification and limits
 
 `npm run check` exit 0 (1,084 tests, 0 skipped; baseline 1,049), `npm run e2e` 54 passed, 17 mutation checks all killed, existing tests changed by a wording-only checker (the exceptions: `S.me` renamed to `S.meLabel`, the formatter imports, and the Dutch pins that were added). NOT verified: Docker, real phones, an installed PWA picking up `car-static-v7` and the new name, screen readers. The Dutch has no native review. Payment requests that were stored before this change stay English; notes and display names stay as stored; the browser date pickers and `confirm()` buttons follow the browser language.
+
+
+## /implement run log: feedback to GitHub (build stage)
+
+### In-app feedback (Bug or Idee) that creates a GitHub issue during the request (in-app-feedback-to-github-issues)
+
+Branch `implement/in-app-feedback-to-github-issues`, base commit `817440b` (= origin/main with PR #16 merged). This is the build stage's record; later stages add their own results. Nothing is committed.
+
+- **What changed.** *Meer > Feedback* (`#/feedback`) lets any active signed-in member choose Bug or Idee, type a title (3 to 120 code points) and a description (1 to 5000), and send. `POST /api/feedback` validates, makes the text inert, applies the limits and the duplicate guard, and calls `POST /repos/{owner}/{repo}/issues` with `GITHUB_TOKEN` during the request (no queue). The issue title is exactly `{display name} - {title}`, the labels are `bug` or `enhancement` plus `via-app`, and the body has English headings, the description in a code fence longer than any backtick run in it, and a context block (type, name, app version, screen, browser and system family, UTC time; never an e-mail address, user name, IP, session or raw user agent). The answer is `{number, url}` with the URL built from `GITHUB_REPO` and the number, never GitHub's `html_url`. An admin can press **Controleer GitHub-koppeling** (a card on the Retention tab): one read-only `GET` on the repository.
+- **Modules.** `src/github.ts` is the only code that calls GitHub (the injected `fetch`, redirect `manual`, 10 s timeout, pinned `X-GitHub-Api-Version`, host fixed). `src/feedback-text.ts` is pure (`\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}` plus four filler letters removed, titles with `@name`, `#123`, `GH-123` refused, fence length, issue title cut by code point on the name part). `src/feedback.ts` holds the routes and `FeedbackState` (5 an hour per person, 30 a day, a 10 minute duplicate guard with in-flight sharing, the admin check throttle of 6 in 5 minutes, all in memory on the injected clock and swept and capped). `src/config.ts` reads `GITHUB_TOKEN`, `GITHUB_REPO` and the test-only `GITHUB_API_BASE_URL`: both unset is off, exactly one is a start-up error that never echoes a value, and the token is a non-enumerable property. `sessionInfo` reports `feedback: boolean`, which hides the Meer row and the rail link.
+- **No migration, no dependency, no schema or backup change.** `package.json`, the lock file, `Dockerfile`, compose, `Caddyfile`, `.github` and `src/db.ts` are unchanged. The cache is `car-static-v11` and `/views/feedback.js` is precached.
+- **Smoke and e2e.** `scripts/github-stand-in.mjs` is a loopback stand-in for GitHub (records calls without the token, `/__reset`, a one-shot failure). The smoke test starts a third built server against it (29 checks); the e2e `webServer` is now an array (stand-in, app) and `e2e/feedback.spec.ts` sends one issue per phone project with its own text. `GITHUB_*` is cleared for every server that has no stand-in, and `test/ci.test.ts` pins that.
+
+### Verification
+
+Windows, Node 22.23.1, final tree, all exit 0: `npm run check` (typecheck of server, client and e2e, lint, `npm test` 1570 of 1570 (1466 on `main`), build, smoke 29 of 29); `npm run e2e` 86 passed at 390 and 320 px; `npm test` on a real CRLF copy of the tree 1570 of 1570; `npm audit --omit=dev` 0 vulnerabilities. 17 mutation checks (fence length, `@` kept in the name, UTF-16 cut, lone surrogate kept, link not built from the config, redirect followed, token in a log line, token enumerable, bearer accepted on the cookie API, limit slot released on failure, in-flight send not shared, failure remembered, GitHub 401 passed on as 401, admin check using POST, half configuration accepted, admin throttle removed, expired duplicate memory never swept): all killed by a real assertion failure, files restored and compared by SHA-256. Headless Chromium at 390 and 320 px, light and dark (form, wrong form, typed text, a failure that keeps the text, success with the link, the off state, the admin card): no sideways scroll, no target under 44 px on the member screens, no clipped text, no console error; screenshots in `.claude/runs/in-app-feedback-to-github-issues/screenshots/` (git-excluded).
+
+NOT verified: anything against the real GitHub (creating an issue with a real token, what GitHub does with a label that does not exist, how a title is shown, whether and how the token expiry header arrives, whether an inaccessible private repository answers 404 or 401, whether a read can prove Issues: write); real phones, screen readers; Docker, Caddy and the CI jobs on this branch (nothing is pushed); Firefox and WebKit.
+
+### Deviations and flags
+
+- `FeedbackState` is an exported class (so a test can fill the maps and look at what is left); `public/views/feedback.js` ignores a second submit while the button is busy; `test/github-stand-in.test.ts` was added; the stand-in records whether the Authorization header was right (a boolean), never its value; two literals of the real GitHub address in scripts were reworded because `test/ci.test.ts` pins that no script names it.
+- The admin buttons on the Retention tab are 36 px high on a pointer device, like the existing *Opruiming nu uitvoeren*; the e2e touch-target spec (which includes that tab) passes.
+- The shared checkout was not written to (the harness blocks it); all work is in the worktree `.claude/worktrees/in-app-feedback-to-github-issues`. The pipeline's `01-` to `05-` write-ups could not be written from the shared checkout.

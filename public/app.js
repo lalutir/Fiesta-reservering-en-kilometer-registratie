@@ -10,6 +10,7 @@ import { enterPlace, installUndoFlush, isPending } from './undo.js';
 import * as account from './views/account.js';
 import * as agenda from './views/agenda.js';
 import * as car from './views/car.js';
+import * as feedback from './views/feedback.js';
 import * as fuel from './views/fuel.js';
 import * as history from './views/history.js';
 import * as home from './views/home.js';
@@ -34,7 +35,7 @@ import * as usage from './views/usage.js';
  */
 
 /** @type {Record<string, View>} */
-const VIEWS = { home, more, agenda, reserve, inbox, usage, fuel, tickets, stats, history, car, account };
+const VIEWS = { home, more, agenda, reserve, inbox, usage, fuel, tickets, stats, history, car, feedback, account };
 const REFRESH_MS = 60_000;
 /** A screen that answers faster than this shows no skeleton at all, so a quick answer does not flash. */
 const SKELETON_DELAY_MS = 120;
@@ -104,6 +105,8 @@ async function renderCurrent(opts = {}) {
     location.replace('#/');
     return;
   }
+  // The screen the person was on, for the context of a feedback report (the server only accepts the names it knows).
+  if (route.name !== 'more' && route.name !== 'feedback') app.lastScreen = route.name;
   const token = ++renderToken;
   // Walking to another place sends a delete that is waiting out its "Ongedaan maken" window, before the next screen asks for
   // the list it was in. Drawing the same place again (refresh(), the background render, #/usage?edit=9 back to #/usage) must
@@ -154,7 +157,7 @@ function buildShell(/** @type {import('./api.js').Session} */ session) {
   toastEl = h('div', { class: 'toast', role: 'status', 'aria-live': 'polite' });
   viewHost = h('main', { class: 'view', id: 'view', tabindex: '-1' });
   const main = viewHost;
-  nav = buildNav({ user: session.user, toast, onSignOut: () => void account.signOut(/** @type {import('./api.js').App} */ (app)) });
+  nav = buildNav({ user: session.user, feedback: session.feedback === true, toast, onSignOut: () => void account.signOut(/** @type {import('./api.js').App} */ (app)) });
   setContent(
     root,
     h('div', { class: 'shell' }, [

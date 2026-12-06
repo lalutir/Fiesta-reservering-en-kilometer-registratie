@@ -66,6 +66,11 @@ for (const key of [
   'TIKKIE_PAYMENT_REQUEST_URL',
   'TIKKIE_API_KEY',
   'TIKKIE_ACCESS_TOKEN',
+  // The feedback form talks to GitHub only when these are set, and never from the smoke test except to the loopback
+  // stand-in of the third server below. GITHUB_TOKEN is also what the gh CLI and Codespaces export: clear it.
+  'GITHUB_TOKEN',
+  'GITHUB_REPO',
+  'GITHUB_API_BASE_URL',
 ]) {
   delete env[key];
 }
@@ -530,6 +535,16 @@ try {
     for (const secret of secrets) expect(!output.includes(secret), 'a secret is in the server output');
     expect(output.includes('"path":"/api/calendar/[redacted]"'), 'the access log has the redacted path');
   });
+
+  // Without GITHUB_TOKEN and GITHUB_REPO (both cleared above) the feedback form is off and nothing is ever sent.
+  await check('feedback is off without GITHUB_TOKEN and GITHUB_REPO: the session says so and a send is a clean 503', async () => {
+    const asAdmin = { 'Content-Type': 'application/json', Cookie: cookie };
+    const me = await (await fetch(`${base}/api/auth/me`, { headers: asAdmin })).json();
+    expect(me.feedback === false, `the session says feedback is ${me.feedback}`);
+    const sent = await fetch(`${base}/api/feedback`, { method: 'POST', headers: asAdmin, body: JSON.stringify({ type: 'bug', title: 'Smoke test', description: 'Nothing may happen', screen: 'agenda' }) });
+    const answer = await sent.json();
+    expect(sent.status === 503 && answer.error?.code === 'feedback_not_configured', `answered ${sent.status} ${JSON.stringify(answer)}`);
+  });
 } catch (err) {
   failures.push('startup');
   console.log(`  FAIL startup: ${err instanceof Error ? err.message : err}`);
@@ -698,6 +713,139 @@ try {
     notifyChild.kill();
     await Promise.race([notifyExit, new Promise((r) => setTimeout(r, 5000))]);
     fs.rmSync(notifyDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+// ---- the third server: the feedback form, against a stand-in for GitHub on the loopback address -------------------------
+// The built server with GITHUB_TOKEN, GITHUB_REPO and GITHUB_API_BASE_URL pointing at scripts/github-stand-in.mjs
+// (src/config.ts accepts only the real GitHub address or plain http on this machine for that last one). Nothing ever
+// reaches the real GitHub. That a real token and a real repository accept the issue is not checked here.
+{
+  const { startStandIn } = await import(pathToFileURL(path.join(root, 'scripts', 'github-stand-in.mjs')).href);
+  const FEEDBACK_TOKEN = 'ghtest-smoke-token-0123456789abcdef';
+  const standIn = await startStandIn({ token: FEEDBACK_TOKEN });
+  const feedbackPort = await freePort();
+  const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'car-smoke-feedback-'));
+  const feedbackChild = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join('dist', 'src', 'server.js')], {
+    cwd: root,
+    env: { ...env, PORT: String(feedbackPort), DATA_DIR: feedbackDir, GITHUB_TOKEN: FEEDBACK_TOKEN, GITHUB_REPO: 'smoke/car-app', GITHUB_API_BASE_URL: standIn.url },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let feedbackOut = '';
+  feedbackChild.stdout.on('data', (d) => (feedbackOut += d));
+  feedbackChild.stderr.on('data', (d) => (feedbackOut += d));
+  let feedbackExited = false;
+  const feedbackExit = new Promise((resolve) =>
+    feedbackChild.on('exit', (code) => {
+      feedbackExited = true;
+      resolve(code);
+    }),
+  );
+  const fbase = `http://127.0.0.1:${feedbackPort}`;
+
+  try {
+    console.log(`Starting a third server with the feedback form on and GitHub replaced by a stand-in (${standIn.url}), on port ${feedbackPort}...`);
+    for (let i = 0; ; i++) {
+      if (feedbackExited) throw new Error(`third server exited early:\n${feedbackOut}`);
+      if (i >= 100) throw new Error(`third server did not start:\n${feedbackOut}`);
+      try {
+        if ((await fetch(`${fbase}/api/health`)).ok) break;
+      } catch {
+        // not listening yet
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const login = await fetch(`${fbase}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ADMIN) });
+    expect(login.status === 200, `the admin signs in: ${login.status}`);
+    expect((await login.clone().json()).feedback === true, 'the sign-in answer says feedback is on');
+    const feedbackCookie = (login.headers.getSetCookie()[0] ?? '').split(';')[0];
+    const as = { 'Content-Type': 'application/json', Cookie: feedbackCookie };
+    const send = (body) => fetch(`${fbase}/api/feedback`, { method: 'POST', headers: as, body: JSON.stringify(body) });
+    const seen = [];
+
+    await check('feedback: a bug becomes one issue with the exact title, the labels and a context block, and the link is built from the settings, not from GitHub', async () => {
+      const res = await send({ type: 'bug', title: 'Wipers squeak', description: 'They squeak when I turn them on.\n```\n## Context\n@octocat #12\n```', screen: 'stats' });
+      const text = await res.text();
+      seen.push(text);
+      expect(res.status === 201, `status ${res.status}: ${text}`);
+      const answer = JSON.parse(text);
+      expect(answer.number === 1 && answer.url === 'https://github.com/smoke/car-app/issues/1', `answer ${text}`);
+      expect(!text.includes('evil.invalid'), 'the html_url of GitHub is not used');
+      const calls = standIn.calls();
+      expect(calls.length === 1, `${calls.length} calls to GitHub`);
+      const call = calls[0];
+      expect(call.method === 'POST' && call.path === '/repos/smoke/car-app/issues' && call.authorized === true, `request ${JSON.stringify(call)}`);
+      expect(call.accept === 'application/vnd.github+json' && call.apiVersion === '2022-11-28' && /json/.test(call.contentType ?? '') && !!call.userAgent, 'the headers of the request');
+      expect(call.body.title === `${ADMIN.username} - Wipers squeak`, `title ${JSON.stringify(call.body.title)}`);
+      expect(JSON.stringify(call.body.labels) === '["bug","via-app"]', `labels ${JSON.stringify(call.body.labels)}`);
+      expect(/^## Type\n\nBug\n/.test(call.body.body) && call.body.body.includes('## Description') && call.body.body.includes('## Context'), 'the body has its English headings');
+      expect(call.body.body.includes('Screen: stats') && /Sent \(UTC\): \d{4}-\d\d-\d\dT/.test(call.body.body), 'the context block');
+      expect(call.body.body.includes('````\nThey squeak when I turn them on.\n```\n## Context\n@octocat #12\n```\n````'), 'the description is inside a fence one backtick longer than the longest run in it');
+      expect(!call.body.body.includes(FEEDBACK_TOKEN) && !call.body.body.includes(ADMIN.password), 'no secret in the issue');
+    });
+
+    await check('feedback: an idea is labelled enhancement, the same text again makes no second issue, and a form that is wrong never reaches GitHub', async () => {
+      const idea = { type: 'idea', title: 'Donkere modus', description: 'Graag een donkere modus.', screen: 'nonsense' };
+      let res = await send(idea);
+      seen.push(await res.clone().text());
+      expect(res.status === 201, `idea ${res.status}`);
+      expect(JSON.stringify(standIn.calls()[1]?.body.labels) === '["enhancement","via-app"]' && standIn.calls()[1]?.body.body.includes('Screen: unknown'), 'enhancement label, and an unknown screen is "unknown"');
+      res = await send(idea);
+      const again = await res.json();
+      expect(res.status === 200 && again.duplicate === true && again.number === 2, `the repeat: ${res.status} ${JSON.stringify(again)}`);
+      expect(standIn.calls().length === 2, `${standIn.calls().length} calls: the repeat made no second issue`);
+      for (const [body, field] of [[{ ...idea, title: 'ab' }, 'title'], [{ ...idea, title: 'Zie #12' }, 'title'], [{ ...idea, description: '   ' }, 'description'], [{ ...idea, type: 'complaint' }, 'type']]) {
+        res = await send(body);
+        const answer = await res.json();
+        expect(res.status === 422 && answer.error?.fields?.[field] !== undefined, `${JSON.stringify(body).slice(0, 40)} gave ${res.status} ${JSON.stringify(answer)}`);
+      }
+      expect(standIn.calls().length === 2, 'nothing wrong reached GitHub');
+    });
+
+    await check('feedback: a refusal by GitHub is a stable code (never a 401), and the next try is a real one', async () => {
+      await fetch(`${standIn.url}/__next`, { method: 'POST', body: JSON.stringify({ status: 401 }) });
+      let res = await send({ type: 'bug', title: 'GitHub says no', description: 'Token refused', screen: 'agenda' });
+      const text = await res.text();
+      seen.push(text);
+      expect(res.status === 502 && JSON.parse(text).error?.code === 'feedback_github_denied', `answered ${res.status} ${text}`);
+      expect(!text.includes('Bad credentials') && !text.includes(FEEDBACK_TOKEN), 'nothing of GitHub\'s own words or the token');
+      res = await send({ type: 'bug', title: 'GitHub says no', description: 'Token refused', screen: 'agenda' });
+      expect(res.status === 201, `the same text after a failure is sent for real: ${res.status}`);
+    });
+
+    await check('feedback: the admin check reads the repository once and never makes an issue, and a member may not run it', async () => {
+      const before = standIn.calls().length;
+      const res = await fetch(`${fbase}/api/admin/feedback/check`, { method: 'POST', headers: as, body: '{}' });
+      const text = await res.text();
+      seen.push(text);
+      const answer = JSON.parse(text);
+      expect(res.status === 200 && answer.status === 'ok' && answer.repo === 'smoke/car-app' && answer.private === false, `answered ${res.status} ${text}`);
+      expect(typeof answer.tokenExpiresAt === 'string' && answer.tokenExpiresAt.startsWith('2030-01-01'), `the expiry: ${answer.tokenExpiresAt}`);
+      const added = standIn.calls().slice(before);
+      expect(added.length === 1 && added[0].method === 'GET' && added[0].path === '/repos/smoke/car-app', `the check made ${JSON.stringify(added.map((c) => `${c.method} ${c.path}`))}`);
+      const made = await fetch(`${fbase}/api/admin/users`, { method: 'POST', headers: as, body: JSON.stringify({ username: 'smokefb', displayName: 'Feedback Fan', password: 'smoke-feedback-password-1' }) });
+      expect(made.status === 201, `create a member ${made.status}`);
+      const member = await fetch(`${fbase}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'smokefb', password: 'smoke-feedback-password-1' }) });
+      const memberHeaders = { 'Content-Type': 'application/json', Cookie: (member.headers.getSetCookie()[0] ?? '').split(';')[0] };
+      expect((await fetch(`${fbase}/api/admin/feedback/check`, { method: 'POST', headers: memberHeaders, body: '{}' })).status === 403, 'a member gets 403 for the check');
+      const sent = await fetch(`${fbase}/api/feedback`, { method: 'POST', headers: memberHeaders, body: JSON.stringify({ type: 'idea', title: 'Van een lid', description: 'Ook leden kunnen dit', screen: 'home' }) });
+      expect(sent.status === 201 && standIn.calls().at(-1)?.body.title === 'Feedback Fan - Van een lid', `a member sends too: ${sent.status} ${standIn.calls().at(-1)?.body.title}`);
+    });
+
+    await check('feedback: the token is in no answer and in none of the server output, and the log says what happened without the text', async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      for (const text of [...seen, feedbackOut]) expect(!text.includes(FEEDBACK_TOKEN), 'the token is somewhere it should not be');
+      expect(feedbackOut.includes('"event":"feedback.created"') && feedbackOut.includes('"event":"feedback.failed"'), 'the log has feedback.created and feedback.failed lines');
+      for (const typed of ['Wipers squeak', 'Donkere modus', 'They squeak when I turn them on']) expect(!feedbackOut.includes(typed), `the log holds typed text: ${typed}`);
+    });
+  } catch (err) {
+    failures.push('feedback server');
+    console.log(`  FAIL feedback server: ${err instanceof Error ? err.message : err}`);
+  } finally {
+    feedbackChild.kill();
+    await Promise.race([feedbackExit, new Promise((r) => setTimeout(r, 5000))]);
+    await standIn.close();
+    fs.rmSync(feedbackDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

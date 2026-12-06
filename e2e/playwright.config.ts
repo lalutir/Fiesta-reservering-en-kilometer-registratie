@@ -25,6 +25,12 @@ process.env['E2E_ADMIN_USERNAME'] ??= 'e2eadmin';
 process.env['E2E_ADMIN_PASSWORD'] ??= randomBytes(18).toString('base64url');
 const port = Number(process.env['E2E_PORT'] ?? 4173);
 process.env['E2E_BASE_URL'] = `http://127.0.0.1:${port}`;
+// The feedback form talks to GitHub. The suite never does: the app is pointed at scripts/github-stand-in.mjs on this
+// machine (src/config.ts accepts only the real GitHub address or plain http on a loopback address for that), with a fake
+// token that is no real credential. The specs read and clear what the stand-in received through E2E_GITHUB_URL.
+const standInPort = Number(process.env['E2E_GITHUB_PORT'] ?? 4174);
+const FAKE_GITHUB_TOKEN = 'ghtest-e2e-token-0123456789abcdef';
+process.env['E2E_GITHUB_URL'] = `http://127.0.0.1:${standInPort}`;
 if (createdDataDir) {
   // Best effort: on Windows the server may still hold the database file for a moment.
   process.on('exit', () => {
@@ -74,41 +80,59 @@ export default defineConfig({
     { name: 'mobile-390', use: { ...phone, viewport: { width: 390, height: 844 } } },
     { name: 'mobile-320', use: { ...phone, viewport: { width: 320, height: 568 } } },
   ],
-  webServer: {
-    command: 'node --disable-warning=ExperimentalWarning dist/src/server.js',
-    cwd: root,
-    url: `http://127.0.0.1:${port}/api/health`,
-    reuseExistingServer: false,
-    timeout: 30_000,
-    // The server writes one JSON line per request to stdout; only its errors are worth showing.
-    stdout: 'ignore',
-    stderr: 'pipe',
-    env: {
-      PORT: String(port),
-      BIND_HOST: '127.0.0.1',
-      DATA_DIR: dataDir,
-      // Plain http on localhost cannot use Secure cookies.
-      COOKIE_SECURE: 'false',
-      ADMIN_USERNAME: process.env['E2E_ADMIN_USERNAME'],
-      ADMIN_PASSWORD: process.env['E2E_ADMIN_PASSWORD'],
-      // Cheap password hashing, like scripts/smoke.mjs: the suite is about the app, not scrypt.
-      SCRYPT_N: '1024',
-      SCRYPT_P: '1',
-      // Nothing may reach a push service or Tikkie. Empty counts as "not set" in src/config.ts, and
-      // this overrides whatever the developer's own shell has.
-      PUSH_ENABLED: 'false',
-      PUSH_CONTACT: '',
-      DOMAIN: '',
-      TRUST_PROXY: '',
-      PUBLIC_DIR: '',
-      SHARED_DIR: '',
-      HOUSEHOLD_TZ,
-      BACKUP_KEEP_DAYS: '',
-      STATS_RETENTION_MONTHS: '',
-      SCRYPT_R: '',
-      TIKKIE_PAYMENT_REQUEST_URL: '',
-      TIKKIE_API_KEY: '',
-      TIKKIE_ACCESS_TOKEN: '',
+  webServer: [
+    {
+      // The stand-in for GitHub (dependency-free, loopback only). It must be up before a spec asks it anything.
+      command: 'node scripts/github-stand-in.mjs',
+      cwd: root,
+      url: `http://127.0.0.1:${standInPort}/__calls`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      stdout: 'ignore',
+      stderr: 'pipe',
+      env: { PORT: String(standInPort), STAND_IN_TOKEN: FAKE_GITHUB_TOKEN },
     },
-  },
+    {
+      command: 'node --disable-warning=ExperimentalWarning dist/src/server.js',
+      cwd: root,
+      url: `http://127.0.0.1:${port}/api/health`,
+      reuseExistingServer: false,
+      timeout: 30_000,
+      // The server writes one JSON line per request to stdout; only its errors are worth showing.
+      stdout: 'ignore',
+      stderr: 'pipe',
+      env: {
+        PORT: String(port),
+        BIND_HOST: '127.0.0.1',
+        DATA_DIR: dataDir,
+        // Plain http on localhost cannot use Secure cookies.
+        COOKIE_SECURE: 'false',
+        ADMIN_USERNAME: process.env['E2E_ADMIN_USERNAME'],
+        ADMIN_PASSWORD: process.env['E2E_ADMIN_PASSWORD'],
+        // Cheap password hashing, like scripts/smoke.mjs: the suite is about the app, not scrypt.
+        SCRYPT_N: '1024',
+        SCRYPT_P: '1',
+        // Nothing may reach a push service or Tikkie. Empty counts as "not set" in src/config.ts, and
+        // this overrides whatever the developer's own shell has.
+        PUSH_ENABLED: 'false',
+        PUSH_CONTACT: '',
+        DOMAIN: '',
+        TRUST_PROXY: '',
+        PUBLIC_DIR: '',
+        SHARED_DIR: '',
+        HOUSEHOLD_TZ,
+        BACKUP_KEEP_DAYS: '',
+        STATS_RETENTION_MONTHS: '',
+        SCRYPT_R: '',
+        TIKKIE_PAYMENT_REQUEST_URL: '',
+        TIKKIE_API_KEY: '',
+        TIKKIE_ACCESS_TOKEN: '',
+        // Feedback goes to the stand-in above and nowhere else. Set explicitly, so a GITHUB_TOKEN exported by the gh CLI or
+        // Codespaces in the developer's shell can never reach the app under test.
+        GITHUB_TOKEN: FAKE_GITHUB_TOKEN,
+        GITHUB_REPO: 'e2e/car-app',
+        GITHUB_API_BASE_URL: `http://127.0.0.1:${standInPort}`,
+      },
+    },
+  ],
 });

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp, type App } from '../src/app.ts';
-import { loadConfig, type Clock, type Config } from '../src/config.ts';
+import { loadConfig, makeGithubConfig, type Clock, type Config, type GithubConfig } from '../src/config.ts';
 import { openDb, run, type Db } from '../src/db.ts';
 import type { Ctx } from '../src/http.ts';
 import { createUser } from '../src/users.ts';
@@ -15,6 +15,12 @@ import { decryptPayload } from './webpush-peer.ts';
 export type Json = any;
 
 export const PASSWORD = 'correct-horse-battery';
+/** A made-up GitHub token that looks like nothing a secret scan knows: the feedback tests check that it shows up nowhere. */
+export const FAKE_GITHUB_TOKEN = 'ghtest-fake-token-0123456789abcdef';
+/** The feedback link to GitHub for a test app (config override). The base is the real one: the fetch of the test app is a stub. */
+export function fakeGithub(over: { owner?: string; repo?: string; token?: string; apiBase?: string } = {}): GithubConfig {
+  return makeGithubConfig({ owner: 'acme', repo: 'car-app', token: FAKE_GITHUB_TOKEN, ...over });
+}
 export const DEFAULT_NOW = '2026-06-15T10:00:00.000Z';
 /** Valid odometer readings (50 km) for a completed drive; spread into request bodies. */
 export const ODO = { odometerStart: 10_000, odometerEnd: 10_050 } as const;
@@ -189,6 +195,15 @@ export function stubFetch(handler?: (call: StubCall) => Response | Promise<Respo
   return { fetch: stub, calls, respond: (next) => void (answer = next) };
 }
 
+/**
+ * The outbound fetch of a test app that has a link to GitHub (a token and a repository) and was given no stub: it refuses.
+ * Without this the app would use the real fetch, and a test that forgot its stub would send its fake token to the real
+ * api.github.com (or, offline, fail for the wrong reason). test/feedback.test.ts pins that this is what such an app gets.
+ */
+export const refuseNetwork: typeof fetch = async (input) => {
+  throw new Error(`a test app with a link to GitHub needs a stubbed fetch, and it tried ${input instanceof Request ? input.url : String(input)}`);
+};
+
 export async function createTestApp(opts: TestAppOptions = {}): Promise<TestApp> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'car-test-'));
   const config = loadConfig(
@@ -198,7 +213,8 @@ export async function createTestApp(opts: TestAppOptions = {}): Promise<TestApp>
   const clock = makeClock(opts.now);
   const logs: Array<Record<string, unknown>> = [];
   const db = openDb(path.join(dir, 'car.db'));
-  const app = createApp({ db, clock, config, log: (event) => logs.push(event), ...(opts.fetch ? { fetch: opts.fetch } : {}) });
+  const outbound = opts.fetch ?? (config.github ? refuseNetwork : undefined);
+  const app = createApp({ db, clock, config, log: (event) => logs.push(event), ...(outbound ? { fetch: outbound } : {}) });
   const address = await app.listen(0, '127.0.0.1');
   const port = address.port;
   const t: TestApp = {

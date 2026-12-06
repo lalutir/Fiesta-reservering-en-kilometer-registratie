@@ -120,6 +120,8 @@ function sessionInfo(ctx: Ctx, user: UserRow): Record<string, unknown> {
     timeZone: ctx.config.tz,
     windowMonths: ctx.config.windowMonths,
     serverTime: ctx.clock.now().toISOString(),
+    // Whether the feedback form can send (GITHUB_TOKEN and GITHUB_REPO are set): the app hides the form's entry points otherwise.
+    feedback: ctx.config.github !== undefined,
   };
 }
 

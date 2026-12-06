@@ -118,6 +118,18 @@ plus an admin page for the person who manages it.
   (as tentative), with no notes. Failed attempts are throttled per address like the login, and neither secret
   reaches a log line, an answer header or the service worker's cache. See [docs/API.md](docs/API.md); its Home
   Assistant and Apps Script examples were never run on the real systems.
+- **Feedback becomes a GitHub issue.** *Meer > Feedback* lets any signed-in person choose *Bug* or *Idee*, type a
+  title (3 to 120 characters) and a description (up to 5000) and send it. While they wait, the server creates an
+  issue in your GitHub repository under your account (`POST /repos/{owner}/{repo}/issues`) with the title
+  `{display name} - {title}`, the label `bug` or `enhancement` plus `via-app`, and a body made of English headings,
+  the description in a code fence and a small context block (type, display name, app version, screen, browser and
+  system family, UTC time: never an e-mail address, user name, IP address, session or raw user agent). The person
+  gets a thank-you with a link that the app builds itself from `GITHUB_REPO` and the issue number. It is off until
+  `GITHUB_TOKEN` (a fine-grained token for this repository only, Issues: Read and write, with an expiry) and
+  `GITHUB_REPO` (`owner/name`) are both in `.env`; exactly one of them is a start-up error. A failure at GitHub is a
+  Dutch sentence and the typed text stays in the form. Nothing is stored in the database. An admin can press
+  **Controleer GitHub-koppeling** (admin Retention tab) for a read-only check. See *Feedback to GitHub* in
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 18.
 - **Six-month window.** You can see 6 months back and 6 months ahead, and you cannot create
   anything outside that. Everything that ended more than 6 months ago is deleted for good, every
   day and at start-up. There are two exceptions. A **damage report that is still open** is kept
@@ -224,6 +236,18 @@ plus an admin page for the person who manages it.
   month that lost no row of its own (a fill-up whose earlier fill-up was purged has a shorter period and other
   shares) and a month that lies wholly before the cutoff. If storing fails the whole purge rolls back, so no
   record is deleted without its totals, and the daily backup is still written. `GET /api/stats` never writes.
+- **Feedback: one function talks to GitHub, and what people type is made inert.** `src/github.ts` is the only code that
+  calls GitHub (the injected `fetch`, a 10 second timeout, redirects never followed, the host fixed to
+  `https://api.github.com`, the token only in the `Authorization` header and stored as a non-enumerable property so that
+  serialising the configuration cannot show it). `src/feedback-text.ts` is pure: it removes control, format
+  (zero-width, bidirectional) and separator characters, refuses a title with `@name`, `#123` or `GH-123` so that the
+  title is exactly what was typed, and puts the description and the context block each in a code fence one backtick
+  longer than the longest run inside them, so nothing typed can mention anybody, link or break out of its section.
+  The call is made during the request (no queue). A duplicate guard (the same person, the same text, 10 minutes), 5 sends
+  per person per hour and 30 per day for the household sit in memory, so there is no migration and nothing in a backup;
+  they start again after a restart. No GitHub text and no token reaches an answer or a log line, and a failure never
+  answers 401 (the app would take it for a signed-out session). A private repository is `GITHUB_REPO` plus a token
+  and nothing else; the notice before sending is worded so that it stays true.
 - **Upgrades keep a copy.** Before the first migration that changes an existing database the app
   writes `backups/pre-migrate-v<old>.db`.
 - The Inbox tab and its badge show suggestions waiting for your answer; the Drives tab and its
@@ -266,7 +290,7 @@ Data lives in `data/` (git-ignored).
 | `npm run typecheck` | Type-check the server and tests, and the browser code (`checkJs`) |
 | `npm run lint` | ESLint (also bans `innerHTML` in browser code) |
 | `npm run build` | Compile `src/` and `shared/` to `dist/` |
-| `npm run smoke` | Build, start the built server on a free port and check it over HTTP; a second built server with push on and `fetch` stubbed checks who is notified (nothing leaves the machine) |
+| `npm run smoke` | Build, start the built server on a free port and check it over HTTP; a second built server with push on and `fetch` stubbed checks who is notified (nothing leaves the machine), and a third one with feedback on talks to a stand-in for GitHub on `127.0.0.1` |
 | `npm run check` | typecheck, lint, test, build and smoke in one go |
 | `npm run e2e` | Browser suite (Playwright) at 390 and 320 px; run `npx playwright install chromium` once first |
 | `npm run cli -- <command>` | Operator commands: `create-admin`, `reset-password`, `backup`, `restore`, `purge` |
@@ -290,6 +314,8 @@ src/        server (TypeScript, run directly by Node in dev, compiled to dist/ f
   tokens.ts   personal access tokens and the bearer check          v1.ts       the read-only /api/v1/ routes
   calendar.ts the private calendar feed (.ics) and its link         ics.ts      the pure RFC 5545 writer (no database)
   calendar-texts.ts  the words of the calendar feed (in Dutch)
+  feedback.ts the feedback routes, limits and duplicate guard       github.ts   the only code that calls GitHub
+  feedback-text.ts  the pure text rules and the issue body writer
   db.ts       the only file that touches node:sqlite (schema v8, migrations)
 shared/     time.js: time zone, DST, calendar-month and calendar-date maths, and the Dutch date display;
             format.js: euro, litres, price per litre and kilometres as integers written the Dutch way.
@@ -305,7 +331,8 @@ public/     the PWA (vanilla JavaScript modules, no build step; calendar.js is t
 docs/       DEPLOYMENT.md, DESIGN.md (the design decisions), GLOSSARY.md (the Dutch vocabulary), third-party.md (the icon licence),
             STATS-API.md (the contract of GET /api/stats), API.md (the token API and the calendar feed)
 test/       tests (API integration tests plus unit tests)
-scripts/    icon generator, the built-output smoke test (and its push stub) and the container check CI runs
+scripts/    icon generator, the built-output smoke test (and its push stub), the loopback stand-in for GitHub
+            (github-stand-in.mjs, used by the smoke test and the browser suite) and the container check CI runs
 e2e/        browser suite (Playwright specs, run by `npm run e2e`; not part of `npm test`)
 .github/    the CI workflow and Dependabot config (`.nvmrc` is the Node version CI uses)
 docs/       DEPLOYMENT.md, GLOSSARY.md (the Dutch vocabulary and tone, checked by test/dutch.test.ts)
@@ -380,6 +407,11 @@ cannot stay green because the guard went quiet. `scripts/container-check.mjs`, t
 (inside `npm test`): it must pass against the real app and fail, naming the check, when the
 server breaks one promise.
 
+`e2e/feedback.spec.ts` sends feedback from *Meer > Feedback*: a wrong form is stopped on screen with nothing sent, a good one makes
+exactly one issue on a stand-in for GitHub (`scripts/github-stand-in.mjs`, started by `e2e/playwright.config.ts` on `127.0.0.1`, with a
+made-up token; the suite never reaches the real GitHub, whatever `GITHUB_TOKEN` your shell exports), and the person gets the thank-you
+with a link. Each phone project types its own words, because the server treats the same text within ten minutes as a repeat.
+
 Four more specs look at what the design promises, in a real browser, at both phone widths. `e2e/touch-targets.spec.ts` measures
 every link, button and field on every key screen and on the four admin sections: at least 44 by 44 CSS px, apart from the
 exceptions that `docs/DESIGN.md` lists (the month cells, the checkbox, links inside text, the skip link), no text cut off by
@@ -395,7 +427,8 @@ request on Start costs only its own block, and a slow screen shows a loading sta
 deletes it: it leaves the screen at once without a request, *Ongedaan maken* brings it back (and a reload still shows it), and the
 delete is sent when the person walks to another place. They share `e2e/session.ts` for signing in.
 
-The suite uses its own port (4173) and data folder. If the browser Playwright wants cannot be
+The suite uses its own ports (4173 for the app, 4174 for the GitHub stand-in; `E2E_PORT` and `E2E_GITHUB_PORT` change them) and
+its own data folder. If the browser Playwright wants cannot be
 installed, `E2E_CHROMIUM_PATH` can point at a Chromium or Chrome you already have (a local escape
 hatch, never set in CI).
 
@@ -554,6 +587,14 @@ backups, updates and a monthly cost estimate (about $4-6).
   does not revoke your tokens (an admin reset does). Google Calendar refreshes a subscription only a few times a
   day. The Caddy log filter that hides the feed secret was only syntax-checked in CI (`caddy validate`). Nothing
   was tried with a real calendar app, Home Assistant, Apps Script or a real phone.
+- **Feedback.** Never tried against the real GitHub: the tests, the smoke test and the browser suite use stubs and a
+  stand-in on `127.0.0.1`. Not verified: that a real token creates the issue, what GitHub does with a label that does
+  not exist (create `via-app` first), how a title is shown, whether and how GitHub reports the token's expiry date,
+  and whether a private repository the token cannot see answers 404 or 401. The token expires on the date you chose:
+  after that, feedback fails with a Dutch sentence until a new token is in `.env`. The limits and the duplicate guard
+  are per process and reset at a restart. The name `GITHUB_TOKEN` is also what the GitHub CLI and Codespaces export:
+  an exported one without `GITHUB_REPO` stops `npm run dev` and `npm run cli` with a clear message. What people type
+  is public when the repository is public. Nothing was tried on a real phone or with a screen reader.
 - **Notifications are sent once**, after the change is saved, and not retried; a person without a
   device signed up hears nothing and finds it in the Inbox, on the Drives tab or on the History
   screen. There is no per-category mute (the switch is per device), a suggestion that nobody
