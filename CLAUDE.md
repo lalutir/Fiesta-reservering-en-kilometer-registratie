@@ -1632,7 +1632,7 @@ Date 2026-12-07 (the run began 2026-12-06). Branch `implement/standing-repeating
 
 ### What was built
 
-A member books a weekly series (weekdays, every 1 to 4 weeks, local start and end time, first date, an end date or open-ended, optional note) for themselves. One rule row is kept and materialised as ordinary confirmed reservations (a series link and the rule date as identity) only inside the 6-month window, topped up at creation, at start-up and on every maintenance tick; cancelling one date is a permanent skip, editing one marks it individually changed. "Deze en alle volgende" edit and "Serie stoppen" touch only the future, show a preview of the counts first, and push the holder once when an admin acts; schema v9 is additive and the purge, counts, CLI sentence, admin Retention tab, README and DEPLOYMENT cover the new rows. The Dutch UI adds a Herhalen control on Boeken, a Vaste reserveringen screen, markers and a scope question on occurrences, and an admin stop. Nothing is committed: HEAD equals `main` and `origin/main` (`f13c314`); git shows 52 modified tracked files (+2087/-113 against HEAD before this entry; 102 of those added lines are the build stage's section of this file) and 11 untracked files (`src/series-rule.ts`, `src/series.ts`, `public/seriesform.js`, `public/views/series.js`, `e2e/series.spec.ts` and six `test/series*.test.ts`).
+A member books a weekly series (weekdays, every 1 to 4 weeks, local start and end time, first date, an end date or open-ended, optional note) for themselves. One rule row is kept and materialised as ordinary confirmed reservations (a series link and the rule date as identity) only inside the 6-month window, topped up at creation, at start-up and on every maintenance tick; cancelling one date is a permanent skip, editing one marks it individually changed. "Deze en alle volgende" edit and "Serie stoppen" touch only the future, show a preview of the counts first, and push the holder once when an admin acts; schema v9 is additive and the purge, counts, CLI sentence, admin Retention tab, README and DEPLOYMENT cover the new rows. The Dutch UI adds a Herhalen control on Boeken, a Vaste reserveringen screen, markers and a scope question on occurrences, and an admin stop. Committed as `f60c6c6` and pushed as pull request #21 (63 files). Before the commit HEAD equalled `main` and `origin/main` (`f13c314`) and git showed 52 modified tracked files (+2087/-113 against HEAD before this entry; 102 of those added lines are the build stage's section of this file) and 11 untracked files (`src/series-rule.ts`, `src/series.ts`, `public/seriesform.js`, `public/views/series.js`, `e2e/series.spec.ts` and six `test/series*.test.ts`).
 
 ### Why this approach
 
@@ -1679,6 +1679,13 @@ Windows, Node 22.23.1, last test stage (the second run, after the review fix), a
 - Build stage on 1714 tests: `TZ=PST8PDT` and a CRLF copy of the tree both passed; a headless Chromium pass of 72 of 72 at 390 and 320 px, light and dark (one 320 px spacing defect found and fixed).
 - Mutation checks, files restored and SHA-256 compared: 18 in build (17 killed, 1 equivalent survivor: `ON CONFLICT DO NOTHING` on the occurrence insert), 7 in the UI pass, 21 of 21 killed in the test stage; not repeated after the review fix, whose test was run red first.
 
+### CI run on GitHub
+
+Added by hand after the pipeline shipped, not by a stage.
+
+- Pull request #21, `https://github.com/lalutir/Fiesta-reservering-en-kilometer-registratie/pull/21`, commit `f60c6c6`, run `https://github.com/lalutir/Fiesta-reservering-en-kilometer-registratie/actions/runs/47827255493`: all four jobs green on the first run: `Check (ubuntu-latest)` 1m0s, `Check (windows-latest)` 3m19s, `Docker` 35s, `Browser` 1m49s.
+- This covers what the stages could not: Linux, a Windows runner (which checks files out with CRLF, the cause of two earlier findings), the Docker image build and container check, and the Playwright suite on Linux fonts. Only pass or fail and the durations were read (`gh pr checks`); the job logs and test counts on the runners were not opened. The failure-only steps (report upload, container logs) did not run because nothing failed.
+
 ### Specialist passes
 
 | Concern | Skill used | Built-in rubric instead | Effect |
@@ -1698,7 +1705,7 @@ Verified (ran and saw pass): the commands above on the final tree; the naive-mod
 
 NOT verified:
 - Real phones, an installed PWA picking up `car-static-v12`, the service worker in a real browser, iOS Safari, Firefox, WebKit, screen readers, real push delivery.
-- Linux, the GitHub jobs and a CRLF checkout on this branch (nothing is pushed; the CRLF copy ran only in build, before `test/series-docs.test.ts` existed), Docker, Caddy, a droplet, the live v8 database, a full disk during the pre-migration copy, a truly concurrent two-process top-up (the second-connection test runs sequentially).
+- (Linux, Windows with a CRLF checkout, the Docker job and the browser job have since run green on GitHub, see "CI run on GitHub".) Still not verified: Caddy serving real traffic, a droplet, the live v8 database, a full disk during the pre-migration copy, a truly concurrent two-process top-up (the second-connection test runs sequentially).
 - Lighthouse, axe and the static a11y scanner on the new screens; the Lucide `repeat` path (written from memory, flagged in `docs/third-party.md`); the `docs/API.md` series examples against a real client.
 
 Test confidence: high for what the commands cover (test stage); not for the items above.
@@ -1720,11 +1727,12 @@ Defaults taken (none scope-changing; no one was asked):
 ### Honesty flags
 
 - Restarts 1 (the ledger does not name the stage), degraded stages none, ledger caveats none, debug attempts 0. The test stage ran twice (1742, then 1743 after the fix); review ran two rounds.
-- Ledger and git disagree on the branch: the ledger's problem notes name `worktree-standing-repeating-reservations` as the work branch; that local branch exists at `f13c314` with no commits, and the work is uncommitted on `implement/standing-repeating-reservations`, as its git entry says. Nothing is pushed.
+- Ledger and git disagree on the branch: the ledger's problem notes name `worktree-standing-repeating-reservations` as the work branch; that local branch exists at `f13c314` with no commits, and the work was uncommitted on `implement/standing-repeating-reservations` when the documentation step ran. It was then committed as `f60c6c6` and pushed to that branch (pull request #21); the `worktree-` branch is only the session's placeholder.
+- The run was stopped four times by the 5-hour usage limit (at the plan, build, test and documentation/commit steps) and resumed from the journal each time; no code failure was involved. "Restarts 1" above counts review restarts only. The resumed build audited and kept the part of the feature that an earlier attempt had already written.
 - Ledger and git disagree on tests: the ledger's `tests_added` is empty, but git has `test/series-integration.test.ts` (12) and `test/series-docs.test.ts` (5) plus 2 in `test/maintenance.test.ts` from the test stage (1723 to 1742). The six new files hold about 95 declarations; 142 more tests in all, so about 47 sit in modified files.
 - The build stage's section `## /implement run log: standing weekly reservations (build stage)` below is stale (1714 tests, old line counts, four test files, no specialist, test or review results); it is left untouched and this entry supersedes it. Its "nothing loosened" is not exact: two pins in `test/integrations-docs.test.ts` went from exact (`SCHEMA_VERSION` 8, `car-static-v11`) to `>= 8` and `>= 11`, because that guide describes an older release. Other existing tests changed only with the code (schema 9, purge and counts, cache v12, nav, README pins).
 - The tree held steps 1 to 8 of the plan from an earlier unrecorded build pass, which build audited and kept. New tests mostly passed first time; mutation checks, not a red run on the untouched tree, show they can fail (the F1 test is the exception).
-- Security and simplify ran inline, not as parallel fan-outs; the test stage used `tdd-guide` for mapping only. The preview takes a write lock per debounced keystroke; no droplet measurement. The baseline of 1601 tests is from the analysis stage, not re-measured here. The Request quote has its line breaks collapsed; the ledger stores the invocation with the request abbreviated.
+- Security and simplify ran inline, not as parallel fan-outs; the test stage used `tdd-guide` for mapping only. The preview takes a write lock per debounced keystroke; no droplet measurement. The baseline of 1601 tests is from the analysis stage, not re-measured here. The Request quote has its line breaks collapsed; the ledger stores the invocation with the request abbreviated (the conductor passed a placeholder for the long request text; the idea itself went in verbatim).
 
 ### Reproduce
 
