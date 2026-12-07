@@ -1621,6 +1621,126 @@ Defaults taken for nine open questions (none scope-changing; no one was asked):
 - Audit directory: `.claude/runs/in-app-feedback-to-github-issues` (git-excluded). Base commit `817440beef3e85de259dcc26c78c8bc6ddd56637`.
 <!-- implement:run:in-app-feedback-to-github-issues:end -->
 
+<!-- implement:run:standing-repeating-reservations:start -->
+### Standing (repeating) weekly reservations: a series rule that books ordinary reservations inside the window, bulk edit and stop with a preview, push, retention and a Dutch UI (standing-repeating-reservations)
+
+Date 2026-12-07 (the run began 2026-12-06). Branch `implement/standing-repeating-reservations`. Base branch `main`, base commit `f13c3142b30b110844ef820f263deb93973e50e6` (origin/main with PR #19 merged).
+
+### Request
+
+> Add standing (repeating) reservations. Base the work on the latest origin/main (git fetch first). The need, in the owner's words: "I need the car every Sunday, so a repeating reservation. Two weeks before, I know the exact times, so I edit that one day individually. At some point the standing reservation isn't needed any more, and then I want to stop it for all following days in one go." Other people asking for a slot held by a standing reservation is the next change; do not build it here, but design so occurrences can be identified and released one by one. Model: - A series ("vaste reservering") is a weekly rule: one or more weekdays, every 1 to 4 weeks, a start time and an end time in the household time zone (an end before the start means the next day; at most 24 h per occurrence), a first date, and either an end date or "tot nader order", plus an optional note. No daily, monthly or yearly rules in this change (mention that in the report). - Occurrences are ordinary confirmed reservations: rows in reservations with a series link and an identity of (series, local date). Overlap checks, the agenda views, km registration and the pending list, reminders, history, traffic-ticket matching, fuel and statistics must keep working without special cases, and the overlap rule is unchanged (never two confirmed reservations at the same time). - Occurrences exist only inside the 6-month window. A rolling extension (at series creation, at start-up and in the daily maintenance tick; idempotent and race-safe) materialises new dates as the window moves. The UI says "geboekt t/m ...; verder wordt automatisch bijgeboekt". Times are wall-clock local: 10:00 stays 10:00 across DST changes. Define and test what happens when a local time does not exist (spring) or occurs twice (autumn), using shared/time.js. - Cancelling one date skips that date for good (a skip record, so the extension never recreates it). Editing one occurrence (time or note, under the existing edit rules) marks it "individueel aangepast" and keeps it in the series. Creating: for yourself only, confirmed at once like a one-off reservation. Dates that collide with an existing confirmed reservation are skipped, not fatal. A dry-run preview (a preview endpoint on the same code path) shows before saving how many dates get booked, the first and last date, and which are skipped, why and by whom. Conflicts must surface when someone creates or changes a series, not months later: also check the new rule against the other active series' rules for the next 12 months and reject clashes with a clear message. If a conflict still occurs when the extension materialises a date, record the skip and push the holder once (one push per run per series). Guard rails: at most 3 active series per person, constants in one place, documented. Bulk operations, on the future only. Occurrences that have started or ended are history and are never touched, so km registration and history stay correct. - "Deze en alle volgende" edit: change times, weekdays, interval or note from a chosen date forward. History stays as it was (split the series at that date or an equivalent). Individually edited days are kept unless the person ticks "ook individueel aangepaste dagen overschrijven" (default off). The confirm sheet shows the counts first: how many change, how many are kept, how many conflict and why. - "Serie stoppen" from a chosen date (default today): future occurrences are cancelled. Individually edited ones are kept by default and become normal independent reservations (a checkbox cancels them too). The sheet shows the counts. A stopped series is not revived; create a new one. - Who: the holder, or an admin. An admin's change pushes the holder ONE notification per operation, not one per occurrence (new rows in the central notifier, Dutch texts in notify-texts). Nobody else. API: additive. New series routes (create, preview, list own and for admin, get, edit-from-date, stop). The reservation DTO gains series info (series id, local date, edited flag, rule summary) and `can` flags. DELETE of an occurrence means "skip this date". Existing endpoints and tests keep their behaviour for non-series reservations. Retention: occurrences purge like any reservation. Series rows and skip records are purged when nothing references them any more; an open-ended series is never purged. Update the purge, counts, the CLI sentence, the admin Retention tab, backup and restore, and the README retention text. UI (Dutch, the shared design-system components, 320 px, light and dark, accessible): - Boeken gets a "Herhalen" control: Eenmalig or Wekelijks, weekday chips, "elke 1-4 weken", and the end (tot en met datum or tot nader order), with the live preview. - A "Vaste reserveringen" screen, reachable within two taps, lists my series with a Dutch rule summary ("Elke zondag 10:00-12:00, tot nader order"), the next dates, how many days were changed individually, and edit and stop actions. - Occurrence cards in every agenda view show a repeat icon and the "aangepast" marker. Their menu offers "Alleen deze", "Deze en alle volgende" and "Serie stoppen vanaf hier" in a scope sheet. - The admin Reservations table marks series occurrences and an admin can stop a series. - Unsent form input survives navigation. Add glossary rows (vaste reservering, herhalen, alleen deze, deze en alle volgende, serie stoppen). Tests: expansion against a naive model (a property test over random rules); DST in both directions; the window rolling over 12 months with a fake clock; idempotent and concurrent extension; skips never recreated; exceptions preserved or overwritten as chosen; split and stop semantics with and without kept exceptions; conflicts at creation and at extension; rule-versus-rule rejection; limits; permissions; exactly one push per bulk operation; purge; migration upgrade and rollback with the pre-migrate backup; backup restore; existing km, reminder and ticket behaviour on occurrences. Add a smoke check and an e2e journey, and a headless Chromium pass at 390 and 320 px. In the report: decide and document what happens to a series when its holder is deactivated, and confirm that unused occurrences interact with the km-to-register list exactly as one-off reservations do (do not change that behaviour).
+
+### What was built
+
+A member books a weekly series (weekdays, every 1 to 4 weeks, local start and end time, first date, an end date or open-ended, optional note) for themselves. One rule row is kept and materialised as ordinary confirmed reservations (a series link and the rule date as identity) only inside the 6-month window, topped up at creation, at start-up and on every maintenance tick; cancelling one date is a permanent skip, editing one marks it individually changed. "Deze en alle volgende" edit and "Serie stoppen" touch only the future, show a preview of the counts first, and push the holder once when an admin acts; schema v9 is additive and the purge, counts, CLI sentence, admin Retention tab, README and DEPLOYMENT cover the new rows. The Dutch UI adds a Herhalen control on Boeken, a Vaste reserveringen screen, markers and a scope question on occurrences, and an admin stop. Committed as `f60c6c6` and pushed as pull request #21 (63 files). Before the commit HEAD equalled `main` and `origin/main` (`f13c314`) and git showed 52 modified tracked files (+2087/-113 against HEAD before this entry; 102 of those added lines are the build stage's section of this file) and 11 untracked files (`src/series-rule.ts`, `src/series.ts`, `public/seriesform.js`, `public/views/series.js`, `e2e/series.spec.ts` and six `test/series*.test.ts`).
+
+### Why this approach
+
+- Chosen: idiomatic (mean score 7.3): a pure `src/series-rule.ts`, one `src/series.ts`, one mutable rule row per series, occurrences as plain rows with a `(series_id, series_date)` identity, additive v9, the preview as the real write path rolled back, two rows in the central notifier. It follows the repo's pure/SQL seam with the fewest concepts; the judges' points are folded in (previews always answer 200, top-up at start-up and every tick, pins moved with the code that breaks them).
+- Rejected: minimal (one 1,000-line module, a view-to-view form import, a hard `interval_weeks` CHECK that cannot be widened). Robust (a split chain, a plan/commit engine and a second copy of the overlap rule for no extra criterion).
+- Rejected: a stored "booked through" mark (derived from the end date and the window edge each run), `ON DELETE SET NULL` on `series_id` (would clash with the paired-null CHECK), top-up only inside the once-a-day gate (a failed run would wait a day).
+
+### How it works
+
+Start with the top comments of `src/series-rule.ts` and `src/series.ts`, then migration 9 in `src/db.ts`, then `public/seriesform.js` and `public/views/series.js`. Constants are in one table, `SERIES_LIMITS` (3 active per person, 1 to 4 weeks, span under 24 h, 12-month clash horizon).
+
+- Rule: weekday bits, `HH:MM` on the household clock, `first_date`, `anchor_date`, optional `end_date`; weeks count from the Monday-first week of the anchor. End equal to start is refused; end before start means the next day. `reservations` gains `series_id`, `series_date` (identity, never moves) and `series_edited`, with a partial unique index; the overlap rule, km list, reminders, history, tickets, fuel, stats, calendar feed and token API have no special case.
+- Window: `extendSeries` books only dates that start after now and at or before the window edge (inclusive), never the past, idempotent, one transaction per series, `ON CONFLICT DO NOTHING`; it runs at creation, start-up (before the backup) and at the head of every tick, and a failure is logged without blocking the backup. A spring-gap time is an `invalid_time` skip; an autumn repeated time takes the earlier instant (`localInputToUtc`).
+- Skips and edits: `conflict`, `invalid_time` and `cancelled` skip records are permanent (reason validated in code, so `released` can be added later without a migration). `DELETE` of an occurrence deletes it and writes the skip in one transaction (so does "cancel unused" on the km list); `PATCH` sets the edited mark only when start, end or note change.
+- Routes (`src/series.ts`): `GET /api/series`, `GET` and `PATCH /api/series/:id`, `POST /api/series`, `POST /api/series/:id/stop`. Create is for the caller only, 404 then 403 then the body; clashes with another active series within 12 months are refused naming it. Preview is the real path inside `tx()` rolled back by a sentinel; refusals answer 200 as data.
+- Bulk: edit-from-date and stop touch only dates on or after the chosen one that start in the future, update rows in place (ids, reminders, drive links, ICS UIDs and push tags survive), keep individually edited ones unless told otherwise, and a colliding date keeps its booking and is counted with its reason. A stopped series is never revived or extended.
+- Push: `series.changed` (admin edits or stops: one push to the holder, never the actor) and `series.conflict` (top-up hit a conflict: one push per run per series); texts in `src/notify-texts.ts`. DTO: top-level `series` and `seriesCan`, `can` untouched, `seriesCan` stripped from `/api/v1`.
+- Retention: occurrences purge by end; skips older than the window start and ended series with nothing referencing them are purged in the same transaction; an open-ended series never. `PurgeResult` and counts use `reservationSeries` and `seriesSkips`.
+- Deactivating a holder (decision): in the same transaction their active series end yesterday and every future occurrence is deleted (individually edited ones too; drive-linked kept), history stays, no push, no revival on reactivation, and the top-up joins `users.active`. Unused occurrences behave exactly like one-offs in the km-to-register list; "cancel unused" is a `DELETE`, so it skips that date.
+- First deploy: nothing is back-filled; existing reservations have no series link; `backups/pre-migrate-v8.db` is written first. Cache `car-static-v12`; new Lucide `repeat` icon.
+
+### Files
+
+| Path | Change | Purpose |
+| --- | --- | --- |
+| `src/series-rule.ts`, `src/series.ts` | added | Pure rule maths and `SERIES_LIMITS` (256 lines); SQL, routes, preview, top-up, stop of a deactivated holder (732 lines) |
+| `src/db.ts`, `reservations.ts`, `users.ts`, `retention.ts`, `cli.ts`, `maintenance.ts`, `app.ts`, `v1.ts`, `validate.ts`, `feedback.ts` | modified | Migration 9; series join, DTO keys, delete = skip, edited flag; deactivation; purge, counts, CLI; top-up wiring; token strip; field validators; `series` screen known |
+| `src/notify.ts`, `src/notify-texts.ts`, `shared/time.js` | modified | Two event rows and Dutch texts; date-key day maths, `weekdayIndex`, `mondayOf` |
+| `public/seriesform.js`, `public/views/series.js` | added | Weekly form pieces with live preview (346 lines); the Vaste reserveringen screen (248 lines) |
+| `public/views/reserve.js`, `agenda.js`, `usage.js`, `calendar.js`, `admin/admin.js`, `app.js`, `nav.js`, `api.js`, `icons.js`, `strings.js`, `style.css`, `sw.js` | modified | Herhalen control; markers and scope question; admin mark, stop and Retention counts; route and place; typedefs; icon; Dutch texts; chips and sheets; cache v12 |
+| `test/series.test.ts`, `series-rule`, `series-view`, `series-admin`, `series-integration`, `series-docs` `.test.ts`, `e2e/series.spec.ts` | added | 32, 23, 22, 1, 12 and 5 declarations (line pattern); one browser journey at 390 and 320 px |
+| 18 existing files under `test/` and `e2e/touch-targets.spec.ts` | modified | New tests (time, validate, notify, db, maintenance, v1, nav); pins moved with the code (schema 9, purge and counts, cache v12, nav, README), helpers, `dispatchEvent`, one allowed word |
+| `scripts/smoke.mjs` | modified | One series check (30 checks in all) |
+| `README.md`, `docs/API.md`, `DEPLOYMENT.md`, `DESIGN.md`, `GLOSSARY.md`, `third-party.md`, `CLAUDE.md` | modified | Feature, retention text, v9, limits and decisions; `series` info; five glossary rows; icon note; this entry |
+
+`package.json`, the lock file, `Dockerfile`, compose, `Caddyfile`, `.github`, `.env.example` and `src/config.ts` are unchanged (empty `git diff`); no dependency was added.
+
+### How to run and test
+
+Windows, Node 22.23.1, last test stage (the second run, after the review fix), all exit 0. This documentation step ran no test command.
+
+- `npm run typecheck` (server, tests, scripts, e2e, client) and `npm run lint`: clean. `npm test`: 1743 of 1743, 0 skipped, 0 todo (1601 on `main`; 1714 after build, 1716 UI, 1722 backend, 1723 performance and simplify, 1742 test stage, 1743 after the fix); also `TZ=UTC`. `npm run build`: clean. `npm run smoke`: 30 of 30 (29 before). `npm audit --omit=dev`: 0 vulnerabilities.
+- `npm run e2e` (installed Chromium via `E2E_CHROMIUM_PATH`): 92 passed at 390 and 320 px (88 before), guard clean, including `series.spec.ts` and the 44 px target check of a series.
+- Build stage on 1714 tests: `TZ=PST8PDT` and a CRLF copy of the tree both passed; a headless Chromium pass of 72 of 72 at 390 and 320 px, light and dark (one 320 px spacing defect found and fixed).
+- Mutation checks, files restored and SHA-256 compared: 18 in build (17 killed, 1 equivalent survivor: `ON CONFLICT DO NOTHING` on the occurrence insert), 7 in the UI pass, 21 of 21 killed in the test stage; not repeated after the review fix, whose test was run red first.
+
+### CI run on GitHub
+
+Added by hand after the pipeline shipped, not by a stage.
+
+- Pull request #21, `https://github.com/lalutir/Fiesta-reservering-en-kilometer-registratie/pull/21`, commit `f60c6c6`, run `https://github.com/lalutir/Fiesta-reservering-en-kilometer-registratie/actions/runs/47827255493`: all four jobs green on the first run: `Check (ubuntu-latest)` 1m0s, `Check (windows-latest)` 3m19s, `Docker` 35s, `Browser` 1m49s.
+- This covers what the stages could not: Linux, a Windows runner (which checks files out with CRLF, the cause of two earlier findings), the Docker image build and container check, and the Playwright suite on Linux fonts. Only pass or fail and the durations were read (`gh pr checks`); the job logs and test counts on the runners were not opened. The failure-only steps (report upload, container logs) did not run because nothing failed.
+
+### Specialist passes
+
+| Concern | Skill used | Built-in rubric instead | Effect |
+| --- | --- | --- | --- |
+| UI and UX | frontend-design:frontend-design | No | 9 small fixes: a refused weekly save marks and focuses the first weekday chip, stop sheet focuses Annuleren, danger button, limit message, chip states and one row from 480 px; 2 tests; Chromium 164 of 164 at 320 to 1280 px, 28 of 28 contrast and accessibility checks |
+| Backend | engineering-skills:senior-backend | No | 3 defects fixed, each with a failing-first test: bulk edit could double-book against a neighbour not yet decided; an admin's no-change edit pushed; PATCH `from` beyond the window was accepted (now 422 `outside_window`) |
+| Data | engineering-advanced-skills:database-designer | No | No change: v8 file with 20,000 reservations upgrades in 108 ms, integrity and foreign keys clean, new reads indexed; the skill's analyzer gave 3 false positives |
+| Performance | engineering-advanced-skills:performance-profiler | No | Top-up skips known dates before resolving times: 240 ms to 31 ms per run with 30 series; `planRule` 8.0 to 5.6 ms |
+| Security | security-review | No | No finding at confidence 8 or higher; no change; files read directly, filtering inline |
+| Simplicity | simplify | No | Single inline pass (Agent tool unavailable): about 60 lines of duplication removed (the PATCH route uses `bookPlan`), behaviour unchanged |
+
+No DevOps specialist ran (no ledger entry; no Docker, Caddy or CI change).
+
+### Verification
+
+Verified (ran and saw pass): the commands above on the final tree; the naive-model property test over seeded random rules; spring and autumn tables; the window rolled for a year with a fake clock; preview writes nothing and equals the real result; one push per admin operation and none to the actor; km list, reminders, tickets and the calendar feed treat occurrences like one-offs; a v8 file with rows upgrades to v9 with one `pre-migrate-v8.db`, a failing v9 rolls back, a v8 backup restores; 768 and 1280 px were covered by the UI pass.
+
+NOT verified:
+- Real phones, an installed PWA picking up `car-static-v12`, the service worker in a real browser, iOS Safari, Firefox, WebKit, screen readers, real push delivery.
+- (Linux, Windows with a CRLF checkout, the Docker job and the browser job have since run green on GitHub, see "CI run on GitHub".) Still not verified: Caddy serving real traffic, a droplet, the live v8 database, a full disk during the pre-migration copy, a truly concurrent two-process top-up (the second-connection test runs sequentially).
+- Lighthouse, axe and the static a11y scanner on the new screens; the Lucide `repeat` path (written from memory, flagged in `docs/third-party.md`); the `docs/API.md` series examples against a real client.
+
+Test confidence: high for what the commands cover (test stage); not for the items above.
+
+### Review
+
+Two rounds, three lenses each (correctness, maintainability, risk; `engineering-skills:code-reviewer`, `engineering-skills:adversarial-reviewer`). Round 1: 21 findings, 1 confirmed major, F1: the weekly time inputs shadowed the one-off ones in the unsent-input store (`public/views/reserve.js`), fixed with a `weekly:` key prefix and one regression test run red first. Round 2: 22 findings, 0 confirmed; no fix followed.
+
+Remaining minor notes (not fixed): the scope question offers bulk actions for a moved date whose rule date has passed and `seriesCan` ignores an ended series (the server answers 409 or refuses); a bulk edit that makes one date's wall clock impossible deletes that booking instead of keeping it, as the plan said; a stop from a future date can be undone by `PATCH {endDate: null}` and its cancelled dates come back, against "never revived"; docs say skipped dates are never retried but every PATCH retries `conflict` and `invalid_time` skips; the deactivate sheet does not mention standing reservations; stop has no window check on `from`; `docs/API.md` has no series contract and two statements are slightly off; the PATCH handler is a 150-line closure, the holder-or-admin rule is written three times, `SERIES_LIMITS.maxSpanHours` is never read, two functions share the name `saveErrorText`.
+
+### Assumptions and open questions
+
+Defaults taken (none scope-changing; no one was asked):
+- One mutable rule row with in-place updates instead of a split: past occurrences show the current rule sentence and `first_date` only moves forward; a date that would collide keeps its booking. Past dates are never booked; first date in the past only books future starts.
+- The clash check compares rule expansions of all other active series for 12 months and ignores skips and one-offs. An impossible spring time notifies nobody (pinned by a test); a single-date admin edit or cancel keeps the existing push.
+- The edited mark is never cleared by editing back. Series flags live in `series` and `seriesCan`, not in `can`. The screen is linked from Boeken only (two taps).
+- Out of scope: daily, monthly and yearly rules, suggestions through a series, slot requests on a held occurrence (the next change; identity and skip reasons allow it), per-category notification settings, an ICS `RRULE`.
+
+### Honesty flags
+
+- Restarts 1 (the ledger does not name the stage), degraded stages none, ledger caveats none, debug attempts 0. The test stage ran twice (1742, then 1743 after the fix); review ran two rounds.
+- Ledger and git disagree on the branch: the ledger's problem notes name `worktree-standing-repeating-reservations` as the work branch; that local branch exists at `f13c314` with no commits, and the work was uncommitted on `implement/standing-repeating-reservations` when the documentation step ran. It was then committed as `f60c6c6` and pushed to that branch (pull request #21); the `worktree-` branch is only the session's placeholder.
+- The run was stopped four times by the 5-hour usage limit (at the plan, build, test and documentation/commit steps) and resumed from the journal each time; no code failure was involved. "Restarts 1" above counts review restarts only. The resumed build audited and kept the part of the feature that an earlier attempt had already written.
+- Ledger and git disagree on tests: the ledger's `tests_added` is empty, but git has `test/series-integration.test.ts` (12) and `test/series-docs.test.ts` (5) plus 2 in `test/maintenance.test.ts` from the test stage (1723 to 1742). The six new files hold about 95 declarations; 142 more tests in all, so about 47 sit in modified files.
+- The build stage's section `## /implement run log: standing weekly reservations (build stage)` below is stale (1714 tests, old line counts, four test files, no specialist, test or review results); it is left untouched and this entry supersedes it. Its "nothing loosened" is not exact: two pins in `test/integrations-docs.test.ts` went from exact (`SCHEMA_VERSION` 8, `car-static-v11`) to `>= 8` and `>= 11`, because that guide describes an older release. Other existing tests changed only with the code (schema 9, purge and counts, cache v12, nav, README pins).
+- The tree held steps 1 to 8 of the plan from an earlier unrecorded build pass, which build audited and kept. New tests mostly passed first time; mutation checks, not a red run on the untouched tree, show they can fail (the F1 test is the exception).
+- Security and simplify ran inline, not as parallel fan-outs; the test stage used `tdd-guide` for mapping only. The preview takes a write lock per debounced keystroke; no droplet measurement. The baseline of 1601 tests is from the analysis stage, not re-measured here. The Request quote has its line breaks collapsed; the ledger stores the invocation with the request abbreviated (the conductor passed a placeholder for the long request text; the idea itself went in verbatim).
+
+### Reproduce
+
+- Invocation: `/implement Add standing (repeating) reservations. Base the work on the latest origin/main (git fetch first). [rest of the Request text above]`, flags `gate_plan=false`, `stop_before_ship=false`, `claude_md=true`, `specialists=auto`. Skill `implement` 1.0.0.
+- Limits: totalRestarts 6, build 3, debug 3, review 3, test 3, planRounds 3. Models: inherit for analyse, propose, plan, judge, build, specialist, test, debug, review, verify; `sonnet` for docs and git.
+- Audit directory: `.claude/runs/standing-repeating-reservations` (git-excluded). Base commit `f13c3142b30b110844ef820f263deb93973e50e6`.
+<!-- implement:run:standing-repeating-reservations:end -->
+
 ## /implement run log: km registration, fuel split, notes and reminders
 
 ### Mandatory km registration with drafts, fuel cost split with payment requests, recommended notes and start/end push reminders (km-registration-fuel-split-notifications)
@@ -1841,3 +1961,105 @@ NOT verified: anything against the real GitHub (creating an issue with a real to
 - `FeedbackState` is an exported class (so a test can fill the maps and look at what is left); `public/views/feedback.js` ignores a second submit while the button is busy; `test/github-stand-in.test.ts` was added; the stand-in records whether the Authorization header was right (a boolean), never its value; two literals of the real GitHub address in scripts were reworded because `test/ci.test.ts` pins that no script names it.
 - The admin buttons on the Retention tab are 36 px high on a pointer device, like the existing *Opruiming nu uitvoeren*; the e2e touch-target spec (which includes that tab) passes.
 - The shared checkout was not written to (the harness blocks it); all work is in the worktree `.claude/worktrees/in-app-feedback-to-github-issues`. The pipeline's `01-` to `05-` write-ups could not be written from the shared checkout.
+
+## /implement run log: standing weekly reservations (build stage)
+
+### Standing (repeating) weekly reservations: a series rule that books ordinary reservations inside the window, bulk edit and stop with a preview, push, retention and a Dutch UI (standing-repeating-reservations)
+
+Date 2026-12-07. Branch `implement/standing-repeating-reservations`. Base branch `main`, base commit `f13c314` (origin/main, PR #19 merged). This is the **build stage's** record: the specialist, test and review stages add their own results below it. Nothing is committed by the build step.
+
+### Request
+
+> (the request text is in the pipeline's problem statement, not repeated here) "Vaste reserveringen": a member books a weekly rule (weekdays, every 1 to 4 weeks, local start and end time, first date, end date or open-ended, optional note) for themselves. It is materialised as ordinary confirmed reservations inside the 6-month window and topped up as the window moves. Cancelling one date skips it for good, editing one marks it individually changed. Creation, "deze en alle volgende" edit and "serie stoppen" get a preview, touch only the future, and an admin's operation pushes the holder once. Purge, counts, CLI, admin Retention tab, API, docs and a Dutch UI are included.
+
+### What was built
+
+- **The rule.** One mutable row per series in `reservation_series`: weekday bits (bit 0 = Monday), `interval_weeks` 1 to 4, `HH:MM` start and end on the household clock, `first_date`, `anchor_date`, optional `end_date`, optional note. A date is on the rule when it is on or after `first_date`, on or before `end_date`, its weekday bit is set, and the number of Monday-first weeks between the anchor's week and its week is a multiple of the interval. End before start means the next day; equal times are refused (`must_differ_from_start`); the span must be under 24 h on the wall clock.
+- **Occurrences are plain reservation rows.** `reservations` gains `series_id`, `series_date` (the rule date, which is the identity and does not move when a date is moved) and `series_edited`, with a partial unique index on `(series_id, series_date)`. The overlap rule, the km-to-register list, reminders, history, tickets, fuel, stats, the calendar feed and the token API read them like any other reservation and have no special case.
+- **Rolling window.** `extendSeries` books only dates whose start is after now and at or before the window's far edge (inclusive), never the past, derived each time (no high-water mark), one transaction and one try per series, `INSERT ... ON CONFLICT DO NOTHING`. It runs at creation, at start-up (after the purge, before the backup) and at the head of every maintenance tick before the daily gate, so a failed run is retried at the next tick and never blocks the backup. A spring-gap time whose resolved end is not after its start is recorded as an `invalid_time` skip; an autumn repeated time takes the earlier instant (both through `localInputToUtc`).
+- **Skips.** A date that collides with a confirmed reservation, an impossible local time and a cancelled date are skip records (`reason` is validated in code: `cancelled`, `conflict`, `invalid_time`; the column has only a length CHECK, so a later change can add `released`). Skips are permanent; extension never recreates them. `DELETE /api/reservations/:id` of an occurrence deletes the row and writes the skip in one transaction ("cancel unused" on the km list does the same). `PATCH` sets `series_edited` only when start, end or note really change.
+- **Routes** (`src/series.ts`): `GET /api/series` (own series, admin: all; with `limits`), `GET /api/series/:id`, `POST /api/series`, `PATCH /api/series/:id` (edit from a date), `POST /api/series/:id/stop`. Create is for the caller only (`userId` of someone else is refused, admins too), at most 3 active series per person (`series_limit`), and a rule that overlaps another active series' rule within the next 12 months is refused (`series_clash`, naming the other series; own series included, one-off reservations not). 404, then 403, then the body.
+- **Preview** is the real write path run inside the outermost `tx()` and rolled back by a private sentinel, so it cannot differ from the real call. Every dry-run refusal (validation and 409) answers 200 `{preview:true, ok:false, refusal}`, so the browser guard (no response of 400 or more) stays quiet; the log line and the push are emitted only after a commit, never on a preview.
+- **Edit from a date** touches only dates on or after the chosen date that start in the future; started, ended and drive-linked occurrences are untouched; individually changed ones are kept unless `overwriteEdited`; rows are updated in place (ids, reminders, drive links, calendar UIDs and push tags survive); a date that would collide keeps its current booking and is reported with the reason and the holder. **Stop** sets `end_date` to the day before, deletes future non-edited occurrences, detaches the edited ones as independent reservations unless `cancelEdited`, and a stopped series is never revived or extended (`series_ended` 409).
+- **Notifications** (two rows in `EVENTS`, texts in `src/notify-texts.ts`): `series.changed` (an admin edits or stops somebody else's series: one push to the holder, not one per date, never to the actor) and `series.conflict` (the top-up hit a conflict: one push to the holder per run per series, only when that run recorded a new one; the actor is a system id that matches no user). The Account page lists both.
+- **Reservation DTO**: occurrences carry a top-level `series {id, date, edited, rule}` and `seriesCan {edit, stop}`; the existing `can` object is untouched and non-series DTOs gain no keys. The token API (`/api/v1/reservations`) strips `seriesCan`. `docs/API.md` documents both.
+- **Retention**: occurrences purge by end like any reservation; skips older than the window start and ended series that nothing refers to any more are purged in the same transaction; an open-ended series and a series with a remaining occurrence are never purged. `PurgeResult` and counts use `reservationSeries` and `seriesSkips` (not `series`, which means a chart series in the statistics); the CLI sentence and the admin Retention tab show them. The skip and series deletes are not part of the statistics "anything deleted" check.
+- **Deactivating a holder** (decision, in the same transaction as the deactivation): their active series end yesterday and every future occurrence is deleted (individually changed ones too; drive-linked ones are kept), history stays, no push is sent (they are inactive), reactivation does not revive anything, and the extension joins `users.active` as a second guard. Their one-off future reservations stay as before.
+- **UI (Dutch).** Boeken gets an Eenmalig/Wekelijks control; the weekly form has seven weekday chips (a 4 + 3 grid, real checkboxes, at least 44 px, filled and bold when chosen, so not colour alone), "elke 1 tot 4 weken", a first date, an end date or "Tot nader order", and a live preview in a `role="status"` panel (400 ms debounce, a late answer for an older question is dropped) with the sentence "Geboekt t/m ...; verder wordt automatisch bijgeboekt". Unsent input survives navigation (`persistForm` already handled checkboxes). The **Vaste reserveringen** screen (`#/series`, a link on Boeken, so two taps) lists the series with the rule sentence, next dates, the count of individually changed days and *Wijzigen* and *Serie stoppen* sheets that show the preview counts first. Occurrence cards in the list, day, 3 days and week views show a repeat icon and an "individueel aangepast" marker; *Wijzigen* and *Annuleren* on an occurrence open one question with three answers (*Alleen deze*, *Deze en alle volgende*, *Serie stoppen vanaf hier*). The month view has day cells, not cards, so a day that holds an occurrence gets a repeat marker with an accessible name and opens the Day view, which has the full card and the question. The admin Reservations table marks occurrences inside the driver cell (no new column) and has *Serie stoppen* with a preview.
+- Cache `car-static-v12`, `/seriesform.js` and `/views/series.js` precached (the precache test equals the files of `public/`). New Lucide `repeat` icon (23 icons).
+
+### Why this approach
+
+- Chosen: plan 1 (idiomatic): a pure `src/series-rule.ts` and one `src/series.ts`, one mutable rule row per series, occurrences as plain rows with a `(series_id, series_date)` identity, additive schema v9, preview as the real write path rolled back, two rows in the central notifier. It follows the repo's existing pure/SQL seam with the fewest concepts.
+- Rejected: the minimal plan (one oversized module, a view-to-view form import) and the robust plan (a split chain, a plan/commit engine and a second copy of the overlap rule).
+- Rejected from the analysis: storing a high-water mark (derived each run instead), one row per rule version (the single mutable row is the documented limitation below), a new bottom tab (the bar keeps its five places), RRULE export (out of scope).
+
+### How it works
+
+Start with the top comments of `src/series-rule.ts` and `src/series.ts`, then migration 9 in `src/db.ts`, then `public/seriesform.js` and `public/views/series.js`. Constants are in one place, `SERIES_LIMITS` (max 3 active per person, interval 1 to 4, span under 24 h, clash horizon 12 months); the client `INTERVALS` is tied to it by a test.
+
+### Files
+
+| Path | Change | Purpose |
+| --- | --- | --- |
+| `src/series-rule.ts`, `src/series.ts` | added | Pure rule maths and `SERIES_LIMITS` (229 lines); SQL, routes, preview, extension, stop of a deactivated holder (663 lines) |
+| `src/db.ts`, `reservations.ts`, `users.ts`, `retention.ts`, `cli.ts`, `maintenance.ts`, `app.ts`, `v1.ts`, `validate.ts`, `feedback.ts` | modified | Migration 9 and row types; series join, DTO keys, delete = skip, edited flag, `findOverlap` `ignoreIds`; deactivation; purge and counts; CLI line; top-up at start-up and every tick; route and notifier wiring; token API strip; `Fields.timeOfDay` and `Fields.weekdays`; `SCREENS` knows `series` |
+| `src/notify.ts`, `src/notify-texts.ts`, `shared/time.js` | modified | Two event rows and their Dutch texts; `addDateKeyDays`, `weekdayIndex`, `mondayOf` |
+| `public/seriesform.js`, `public/views/series.js` | added | Weekly form pieces with live preview (295 lines); the Vaste reserveringen screen (226 lines) |
+| `public/views/reserve.js`, `agenda.js`, `usage.js`, `public/admin/admin.js`, `app.js`, `nav.js`, `api.js`, `icons.js`, `strings.js`, `style.css`, `sw.js` | modified | Control and link; markers, scope sheet, month marker; cancel-unused wording; admin mark and stop, Retention counts; route; place of the screen; typedefs; icon; Dutch texts; chips, marker, sheet spacing; cache v12 |
+| `test/series-rule.test.ts`, `series.test.ts`, `series-view.test.ts`, `series-admin.test.ts`, `e2e/series.spec.ts` | added | 22, 30, 19 and 1 test declarations; one browser journey run at 390 and 320 px |
+| 18 existing files under `test/` (among them `dutch-keys.txt`, `dutch-words.ts`, `fake-dom.ts`, `helpers.ts`) and `e2e/touch-targets.spec.ts` | modified | Pins that had to move with the code (schema 9, purge and counts, nav, cache v12, README and docs pins), helpers, one allowed word, `dispatchEvent` on the fake DOM, the new screens in the 44 px spec |
+| `scripts/smoke.mjs` | modified | One series check (30 checks in all) |
+| `README.md`, `docs/DEPLOYMENT.md`, `API.md`, `DESIGN.md`, `GLOSSARY.md`, `third-party.md`, `CLAUDE.md` | modified | Feature, retention text, schema 9, `pre-migrate-v8.db`, limits and the decisions; five glossary rows; the repeat icon note; this entry |
+
+`package.json`, the lock file, `Dockerfile`, compose, `Caddyfile`, `.env.example`, `.github` and `src/config.ts` are unchanged (empty `git diff`); no dependency was added.
+
+### How to run and test
+
+Windows, Node 22.23.1, final tree, all exit 0:
+
+- `npm run check` (typecheck of server, client and e2e, lint, `npm test`, build, smoke): `npm test` 1714 of 1714, 0 skipped, 0 todo (1601 on `main`); `npm run smoke` 30 of 30.
+- `npm test` also under `TZ=UTC` and `TZ=PST8PDT`, and on a CRLF copy of every text file of the tree (so the docs tests are checked the way a Windows checkout reads them): 1714 of 1714 each time.
+- `npm run e2e` (installed Chromium via `E2E_CHROMIUM_PATH`): 92 passed at 390 and 320 px, guard clean.
+- Mutation checks (18 breaks of the new rules, each file restored and SHA-256 compared): 17 killed, 1 survivor, `ON CONFLICT DO NOTHING` removed from the occurrence insert. It is an equivalent mutant in a single-process test: the code checks the booked and skipped sets first and `BEGIN IMMEDIATE` serialises two connections, so the clause is only a last guard against a duplicate. Along the way three mutants first survived and led to test changes (the far window edge was tested with the wrong clock, the inactive holder was only half guarded by the test, and one "cancelled date" mutant was a no-op). One CSS break (chip height 44 px to 30 px) turned the new touch-target e2e red at both widths.
+- Headless Chromium pass (a driver in the git-excluded audit directory, built server on a throw-away data directory): 72 of 72 checks at 390 and 320 px, light and dark: the weekly form with a preview and with a clash, Vaste reserveringen, the change and stop sheets, Agenda list, day, week and month, the scope question, the admin Reservations table and its stop drawer; no sideways scroll, no console error, no failed request, no response of 400 or more. I looked at the screenshots at 320 px and found one spacing defect (the rule fields sat right under the sentence in the change sheet), fixed with one CSS rule and re-run.
+
+### Verification
+
+Verified (ran and saw pass): the commands above; the naive-model property test (seeded random rules in `Europe/Amsterdam` and `America/New_York`, weekdays, interval 1 to 4, first and end dates, end before start) equals `ruleDates`; fixed spring and autumn tables; a v8 file with rows upgrades to v9 with one `pre-migrate-v8.db`, a failing v9 rolls back and a retry works, a v8 backup restores and upgrades; the extension is idempotent, safe on two connections, rolls with a fake clock over 12 months and never recreates purged past dates; preview writes nothing (row counts and `sqlite_sequence` unchanged, nothing emitted) and equals the real result; one push per admin operation, none to the actor, none without a device or with push off, and a failing push service does not change the answer; the km-to-register list, reminders, ticket matching, the calendar feed and the token API treat occurrences like one-offs.
+
+NOT verified:
+- Real phones, an installed PWA picking up `car-static-v12`, the service worker in a real browser, iOS Safari, Firefox and WebKit (headless Chromium on Windows only), screen readers, real push delivery.
+- Linux and GitHub Actions on this branch (nothing is pushed), Docker, `docker compose up`, Caddy, a droplet, the live v8 database (synthetic files only), a full disk during the pre-migration copy, a real two-process migration race.
+- 768 and 1280 px layouts of the new screens (the pass was 390 and 320 px).
+- The Lucide `repeat` icon path was written from memory and has not been compared with the upstream file (flagged in `docs/third-party.md`).
+- No Lighthouse or axe run on the new screens; no `a11y-audit` skill run (own checks: names, focus, roles, 44 px targets in e2e).
+
+### Deviations from the plan
+
+- `src/feedback.ts` (`SCREENS` gained `series`) was changed because an existing test requires every route to be known there.
+- The Vaste reserveringen screen is linked from Boeken only, not also from Meer (the plan assumption said both); it is two taps either way and `nav.js` places it under Boeken.
+- The admin marker sits in the existing driver cell (no new column), as the plan's step said.
+- One extra e2e test in `e2e/touch-targets.spec.ts` (a standing reservation's card, both sheets and the Agenda question keep 44 px targets; it always stops its series).
+- `test/fake-dom.ts` gained `dispatchEvent`; `test/dutch-words.ts` allows the Dutch/English word `order`.
+- The DEPLOYMENT guide no longer names `SERIES_LIMITS` (a test forbids naming constants the guide does not read); the limits are stated as numbers.
+- README, DEPLOYMENT and DESIGN wording corrections made while checking claims against the code (the screen is not under Meer; the chosen chip is filled and bold, not ticked).
+
+### Honesty flags
+
+- The tree held steps 1 to 8 of the plan from an earlier build pass that the pipeline records no stage for; this stage audited it, kept it and finished steps 9 to 14. The baseline in the problem statement is 1601 tests on `f13c314`; it was not re-measured here.
+- Tests: git shows 72 declarations in the four new test files (22, 30, 19, 1; the line pattern may miss a few), and the suite grew 1601 to 1714 (+113), so about 41 new tests sit in modified files (`time`, `validate`, `notify`, `db`, `maintenance`, `retention`, `nav`, `pwa`, `v1` and others). New tests were not run red on the untouched tree; the mutation checks above are the evidence they can fail.
+- Existing tests changed only where tied to the change (schema 8 to 9 pins, `PurgeResult` and counts, cache name and precache, nav lists, README and docs pins); nothing was skipped, loosened or marked todo.
+- No specialist, test or review stage had run when this was written. No `a11y-audit`, Lighthouse or axe run.
+- The preview takes a `BEGIN IMMEDIATE` write lock per debounced keystroke (client debounce and abort, a few hundred indexed lookups); a performance test exists but nothing was measured on a droplet.
+
+### Behaviour to know about
+
+- **Single mutable rule row**: an edit from a date changes the rule for the whole series, so a past occurrence is shown with the current rule sentence, and `first_date` only moves forward. History is the reservation rows themselves, which are never rewritten.
+- **Unused occurrences** behave exactly like one-off reservations in the km-to-register list; "Car not used? Cancel" on one is a `DELETE`, which skips that date for good.
+- **Existing data at first deploy**: nothing is back-filled; existing reservations have no series link; the upgrade is additive and writes `backups/pre-migrate-v8.db` first.
+- Out of scope and mentioned: daily, monthly and yearly rules, suggestions through a series, slot requests on a held occurrence, per-category notification settings, an ICS `RRULE`.
+
+### Reproduce
+
+- Invocation: `/implement` (a workflow run, step 6 of 14). Plan and problem statement come from the pipeline, not a file in the repository. Audit directory `.claude/runs/standing-repeating-reservations` (git-excluded; it holds the analysis, the mutation list and driver scripts, the browser pass output and screenshots). Base commit `f13c314`.

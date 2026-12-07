@@ -509,7 +509,7 @@ export function pendingBanner(app, pending) {
                     label: P.cancelUnused,
                     small: true,
                     onclick: async () => {
-                      if (!(await confirmSheet(P.confirmCancelUnused, { confirmLabel: P.cancelUnused }))) return;
+                      if (!(await confirmSheet(r.series ? S.agenda.confirmCancelStanding : P.confirmCancelUnused, { confirmLabel: P.cancelUnused }))) return;
                       try {
                         await del(`/api/reservations/${r.id}`);
                         app.toast(P.cancelled);

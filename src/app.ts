@@ -28,6 +28,7 @@ import { createPush, registerPushRoutes } from './push.ts';
 import { createReminders, type Reminders } from './reminders.ts';
 import { registerReservationRoutes } from './reservations.ts';
 import { registerRetentionRoutes } from './retention.ts';
+import { registerSeriesRoutes } from './series.ts';
 import { registerStatsRoutes } from './stats.ts';
 import { serveStatic } from './static.ts';
 import { registerTicketRoutes } from './tickets.ts';
@@ -85,6 +86,7 @@ export function createApp(deps: AppDeps): App {
   registerFuelRoutes(router, ctx, notifier);
   registerTicketRoutes(router, ctx, notifier);
   registerCarRoutes(router, ctx, notifier);
+  registerSeriesRoutes(router, ctx, notifier);
   registerOdometerRoutes(router, ctx);
   registerStatsRoutes(router, ctx);
   registerV1Routes(router, ctx);
@@ -196,7 +198,7 @@ export function createApp(deps: AppDeps): App {
       await notifier.idle();
     },
     idle: () => notifier.idle(),
-    maintenance: { tick: () => tick(ctx), start: () => startMaintenance(ctx) },
+    maintenance: { tick: () => tick({ ...ctx, notifier }), start: () => startMaintenance({ ...ctx, notifier }) },
     reminders,
   };
 }

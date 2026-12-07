@@ -124,7 +124,7 @@ export async function runCli(
         default: {
           const r = purge(db, clock.now(), config.tz, log, config.windowMonths, config.statsRetentionMonths);
           io.out(
-            `Purged ${r.reservations} reservations, ${r.usage} usage records, ${r.fuel} fill-ups (${r.fuelRequests} payment requests), ${r.tickets} tickets, ${r.odometerExplained} odometer explanations, ${r.damageReports} repaired damage reports and ${r.sessions} expired sessions older than ${r.cutoff}. Open damage reports are never purged. Monthly totals: ${r.statsFrozen} stored before their rows went, ${r.statsDropped} dropped for being older than ${config.statsRetentionMonths} months.`,
+            `Purged ${r.reservations} reservations, ${r.usage} usage records, ${r.fuel} fill-ups (${r.fuelRequests} payment requests), ${r.tickets} tickets, ${r.odometerExplained} odometer explanations, ${r.damageReports} repaired damage reports, ${r.seriesSkips} skipped dates of standing reservations, ${r.reservationSeries} ended standing reservations and ${r.sessions} expired sessions older than ${r.cutoff}. Open damage reports are never purged. Monthly totals: ${r.statsFrozen} stored before their rows went, ${r.statsDropped} dropped for being older than ${config.statsRetentionMonths} months.`,
           );
           return 0;
         }

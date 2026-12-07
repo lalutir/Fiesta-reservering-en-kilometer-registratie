@@ -261,6 +261,24 @@ At 768 px and up (a pointer, not a thumb) the rail links are 44 px and the compa
   person, thrown away by every visit, retry and redraw after an action). Only a block that never had an answer says so.
 - **Legacy class names were kept** (`.card`, `.btn`, `.reservation`, ...), so what the views render and what the 1,000-odd
   client tests assert stayed the same while the look changed.
+- **Standing reservations: the weekday chips are a 4 + 3 grid of checkboxes at the full 44 px.** Seven chips in one row
+  would be 38 px wide at 320 px; a smaller font or a horizontal scroll would be the only ways to keep them in one row, and
+  both are refused here. Each chip is a real checkbox with the full day name as its label (the two letters on it are the
+  visible part), so a screen reader hears "maandag" and a switch or keyboard user gets the native behaviour. The state does not rely on
+  hue alone: a checked chip is inverted (filled with the ink colour, text in bold), a change of lightness and weight.
+- **Standing reservations: the preview is part of the form, not a step.** The panel under the rule says what will be
+  booked, from when to when and which days are skipped, and it is `role="status"`, so a screen reader hears it without
+  moving. It asks the server again 400 ms after the last change (an older question is cancelled and a late answer is
+  ignored). A refusal (for instance a clash with another series) is shown in the same panel as text, because the server
+  answers a preview with 200 and the refusal as data.
+- **Standing reservations: one question, three answers.** Changing or cancelling a date that comes from a series opens a
+  sheet first ("Dit is een vaste reservering"): *Alleen deze* is the edit page or the cancel it always was, *Deze en alle
+  volgende* opens the change sheet from that date, *Serie stoppen vanaf hier* the stop sheet. Both sheets show their
+  preview before the red or primary button, and the stop is not an *Ongedaan maken* (it notifies nobody, but it cancels
+  many reservations at once, so it asks).
+- **Standing reservations: the month grid has marks, not cards.** A day cell has no room for a card, so a day that holds a
+  date of a series gets the repeat icon and its accessible name says so ("2 reserveringen, 1 vaste reservering"). The cell
+  opens the Day view, which has the full card, the words *Vaste reservering* (and *aangepast*) and the scope sheet.
 
 ## How it was checked
 

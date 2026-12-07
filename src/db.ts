@@ -31,8 +31,42 @@ export interface ReservationRow {
   start_utc: string;
   end_utc: string;
   note: string;
+  /** The standing reservation (reservation_series) this one was made by, and the rule date it was made for; both NULL for a one-off. */
+  series_id: number | null;
+  series_date: string | null;
+  /** 1 when this occurrence was changed on its own (its time or note), 0 otherwise. Always 0 outside a series. */
+  series_edited: number;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * The rule of a standing weekly reservation: its occurrences are ordinary confirmed reservations carrying this id
+ * (series.ts, series-rule.ts). `weekdays` is a bit mask (bit 0 = Monday), the times are 'HH:MM' on the household's
+ * wall clock, and end_date NULL means until further notice.
+ */
+export interface SeriesRow {
+  id: number;
+  user_id: number;
+  weekdays: number;
+  interval_weeks: number;
+  start_time: string;
+  end_time: string;
+  first_date: string;
+  anchor_date: string;
+  end_date: string | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** A date of a series that is not booked: cancelled by a person (reason 'cancelled'), or left out ('conflict', 'invalid_time'). by_user_id NULL = the system. */
+export interface SeriesSkipRow {
+  series_id: number;
+  series_date: string;
+  reason: string;
+  by_user_id: number | null;
+  created_at: string;
 }
 
 export type UsageStatus = 'draft' | 'completed';
@@ -502,6 +536,61 @@ export const MIGRATIONS: readonly string[] = [
     created_at  TEXT NOT NULL CHECK (created_at GLOB ${UTC_MS})
   );
   `,
+
+  // 9: standing (repeating) weekly reservations. Additive: two new tables, three new columns on reservations and one
+  // unique index; nothing existing is rewritten, so every reservation that exists stays a plain one-off reservation.
+  // reservation_series is the RULE (one mutable row per series): weekdays as a bit mask (bit 0 = Monday), every
+  // interval_weeks weeks counted from the Monday-first week of anchor_date, a start and an end time on the household's
+  // wall clock, a first date and an optional last date. The occurrences are ordinary confirmed reservations rows that
+  // carry the series id and the RULE DATE they were made for (series_date): the date, not start_utc, is the identity,
+  // so an occurrence that was moved to another day is still the one for its original date and that date is never made
+  // again. series_edited marks one that was changed on its own. The tie CHECK keeps the two columns together; the FK has no
+  // ON DELETE action on purpose (SET NULL would null only series_id and break the tie), the purge deletes a series only
+  // when nothing refers to it.
+  // The limits (1 to 4 weeks, three series per person) are NOT here: they live in SERIES_LIMITS (series-rule.ts), so
+  // they can change without rebuilding a table. The database only says what can never be true (at least one weekday,
+  // at least one week). For the same reason the skip reason is free text with a length CHECK: series.ts validates the
+  // list (cancelled, conflict, invalid_time), and the next change can add a reason without a migration.
+  // reservation_series_skips: a date of a series that must not be booked again: cancelled by a person, or left out
+  // because it collided with another reservation or the wall clock made it impossible. by_user_id is NULL for the system.
+  // A series can end before it starts (end_date before first_date): it was stopped from its first date on.
+  `
+  CREATE TABLE reservation_series (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL REFERENCES users(id),
+    weekdays       INTEGER NOT NULL CHECK (weekdays BETWEEN 1 AND 127),
+    interval_weeks INTEGER NOT NULL CHECK (interval_weeks >= 1),
+    start_time     TEXT NOT NULL CHECK (start_time GLOB '[0-2][0-9]:[0-5][0-9]' AND start_time <= '23:59'),
+    end_time       TEXT NOT NULL CHECK (end_time GLOB '[0-2][0-9]:[0-5][0-9]' AND end_time <= '23:59' AND end_time != start_time),
+    first_date     TEXT NOT NULL CHECK (${CAL_DATE('first_date')}),
+    anchor_date    TEXT NOT NULL CHECK (${CAL_DATE('anchor_date')}),
+    end_date       TEXT CHECK (end_date IS NULL OR (${CAL_DATE('end_date')})),
+    note           TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 500),
+    created_at     TEXT NOT NULL CHECK (created_at GLOB ${UTC_MS}),
+    updated_at     TEXT NOT NULL CHECK (updated_at GLOB ${UTC_MS}),
+    CHECK (anchor_date <= first_date)
+  );
+  CREATE INDEX reservation_series_user ON reservation_series(user_id);
+
+  CREATE TABLE reservation_series_skips (
+    series_id   INTEGER NOT NULL REFERENCES reservation_series(id),
+    series_date TEXT NOT NULL CHECK (${CAL_DATE('series_date')}),
+    reason      TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 40),
+    by_user_id  INTEGER REFERENCES users(id),
+    created_at  TEXT NOT NULL CHECK (created_at GLOB ${UTC_MS}),
+    PRIMARY KEY (series_id, series_date)
+  ) WITHOUT ROWID;
+  CREATE INDEX reservation_series_skips_date ON reservation_series_skips(series_date);
+
+  ALTER TABLE reservations ADD COLUMN series_id INTEGER REFERENCES reservation_series(id);
+  ALTER TABLE reservations ADD COLUMN series_date TEXT
+    CHECK ((series_id IS NULL) = (series_date IS NULL))
+    CHECK (series_date IS NULL OR (${CAL_DATE('series_date')}));
+  ALTER TABLE reservations ADD COLUMN series_edited INTEGER NOT NULL DEFAULT 0
+    CHECK (series_edited IN (0, 1))
+    CHECK (series_id IS NOT NULL OR series_edited = 0);
+  CREATE UNIQUE INDEX reservations_series_date ON reservations(series_id, series_date) WHERE series_id IS NOT NULL;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -680,6 +769,8 @@ export function countRows(
   table:
     | 'users'
     | 'reservations'
+    | 'reservation_series'
+    | 'reservation_series_skips'
     | 'usage'
     | 'sessions'
     | 'fuel'

@@ -3,7 +3,9 @@ import path from 'node:path';
 import type { Config, Clock } from './config.ts';
 import { SCHEMA_VERSION, checkDbFile, getMeta, setMeta, vacuumFileInto, vacuumInto, type Db } from './db.ts';
 import type { Logger } from './http.ts';
+import type { Notifier } from './notify.ts';
 import { BACKUP_RE, backupDir, listBackups, purge } from './retention.ts';
+import { extendAndTell } from './series.ts';
 import { localDateKey } from '../shared/time.js';
 
 export interface MaintCtx {
@@ -11,6 +13,8 @@ export interface MaintCtx {
   clock: Clock;
   config: Config;
   log: Logger;
+  /** Told when the top-up of a standing reservation finds a date that is taken (series.conflict); without it nobody is told. */
+  notifier?: Notifier;
 }
 
 export const DB_FILE = 'car.db';
@@ -125,6 +129,20 @@ function purgeOrLog(ctx: MaintCtx, now: Date): boolean {
 }
 
 /**
+ * Book the next dates of the standing reservations (series.ts). It is cheap and idempotent, so it runs at every tick and at
+ * start-up and does not wait for the daily gate: a failed run is simply tried again half an hour later, not tomorrow. It never
+ * touches last_maintenance_day, and a failure never stops the purge or the backup. Logs only when something happened or failed.
+ */
+function extendOrLog(ctx: MaintCtx): void {
+  try {
+    const summary = extendAndTell(ctx, ctx.notifier);
+    if (summary.booked > 0 || summary.conflicts > 0 || summary.failed > 0) ctx.log({ event: 'series.extended', ...summary });
+  } catch (err) {
+    ctx.log({ event: 'maintenance.error', step: 'series', message: errMessage(err) });
+  }
+}
+
+/**
  * Daily maintenance: purge, then back up, once per local calendar day. Cheap
  * enough to call every 30 minutes; it does nothing when today is already done.
  * The two steps do not depend on each other: a purge that fails (it stores the monthly
@@ -136,6 +154,7 @@ export function tick(ctx: MaintCtx): boolean {
   const { db, config } = ctx;
   const now = ctx.clock.now();
   const today = localDateKey(now, config.tz);
+  extendOrLog(ctx);
   if (getMeta(db, 'last_maintenance_day') === today) return false;
   const purged = purgeOrLog(ctx, now);
   try {
@@ -159,6 +178,7 @@ export function startMaintenance(ctx: MaintCtx): { stop(): void } {
     const now = ctx.clock.now();
     const today = localDateKey(now, config.tz);
     const purged = purgeOrLog(ctx, now);
+    extendOrLog(ctx);
     if (!hasBackupFor(config, today)) createBackup(ctx);
     if (purged) setMeta(db, 'last_maintenance_day', today);
   } catch (err) {

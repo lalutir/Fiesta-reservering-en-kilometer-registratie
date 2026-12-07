@@ -182,9 +182,14 @@ export const S = {
     dayHeading: (/** @type {string} */ label, /** @type {boolean} */ isToday) => (isToday ? `${label} (vandaag)` : label),
     range: (/** @type {string} */ from, /** @type {string} */ to) => `${from} – ${to}`,
     // One day of the month grid, as a screen reader reads it: the full date, today, how many reservations and how many wait.
-    cellLabel: (/** @type {string} */ label, /** @type {boolean} */ isToday, /** @type {number} */ count, /** @type {number} */ pending) =>
-      `${label}${isToday ? ', vandaag' : ''}, ${count === 0 ? 'geen reserveringen' : count === 1 ? '1 reservering' : `${count} reserveringen`}${pending > 0 ? `, ${pending} ${pending === 1 ? 'wacht' : 'wachten'} op een antwoord` : ''}`,
-    monthHint: 'Tik op een dag om hem te openen. Het getal is het aantal reserveringen van die dag; een gestreepte rand betekent dat een voorstel op antwoord wacht.',
+    cellLabel: (/** @type {string} */ label, /** @type {boolean} */ isToday, /** @type {number} */ count, /** @type {number} */ pending, /** @type {number} */ standing = 0) =>
+      `${label}${isToday ? ', vandaag' : ''}, ${count === 0 ? 'geen reserveringen' : count === 1 ? '1 reservering' : `${count} reserveringen`}${pending > 0 ? `, ${pending} ${pending === 1 ? 'wacht' : 'wachten'} op een antwoord` : ''}${standing > 0 ? `, ${standing === 1 ? '1 vaste reservering' : `${standing} vaste reserveringen`}` : ''}`,
+    // The mark on a reservation that comes from a vaste reservering, and on one that was changed on its own.
+    standing: 'Vaste reservering',
+    standingEdited: 'Vaste reservering, individueel aangepast',
+    standingEditedShort: 'aangepast',
+    confirmCancelStanding: 'Deze dag van de vaste reservering annuleren? Alleen deze reservering wordt verwijderd; de vaste reservering loopt verder en deze dag komt niet terug.',
+    monthHint: 'Tik op een dag om hem te openen. Het getal is het aantal reserveringen van die dag; een gestreepte rand betekent dat een voorstel op antwoord wacht. Twee pijltjes onder het getal betekenen dat er een vaste reservering op die dag valt.',
   },
 
   status: {
@@ -212,6 +217,104 @@ export const S = {
     updated: 'Opgeslagen.',
     tzNote: (/** @type {string} */ tz) => `Tijden zijn in ${tz}.`,
     overlap: (/** @type {string} */ who, /** @type {string} */ when) => `Dit overlapt met een reservering van ${who} (${when}).`,
+    // Herhalen: one reservation or a weekly rule (a vaste reservering).
+    repeatLabel: 'Herhalen',
+    modeOnce: 'Eenmalig',
+    modeWeekly: 'Wekelijks',
+    seriesLink: 'Vaste reserveringen bekijken',
+  },
+
+  /** Vaste reserveringen: a weekly rule that the app turns into ordinary reservations (src/series.ts). */
+  series: {
+    title: 'Vaste reserveringen',
+    intro: 'Een vaste reservering boekt elke week dezelfde tijd voor je. Wat vrij is, wordt meteen gereserveerd; daarna boekt de app zelf bij.',
+    none: 'Je hebt geen vaste reserveringen.',
+    noneAdmin: 'Er zijn geen vaste reserveringen.',
+    create: 'Nieuwe vaste reservering',
+    howMany: (/** @type {number} */ n, /** @type {number} */ max) =>
+      n >= max ? `Je hebt ${n} van de ${max} vaste reserveringen. Stop er eerst een om een nieuwe te maken.` : `Je hebt ${n} van de ${max} vaste reserveringen.`,
+    holder: (/** @type {string} */ name) => `Van ${name}`,
+    weekdayNames: ['maandag', 'dinsdag', 'woensdag', 'donderdag', 'vrijdag', 'zaterdag', 'zondag'],
+    and: 'en',
+    // The rule as one sentence: "Elke week op dinsdag en donderdag, 09:00 - 11:00, vanaf 3 nov, tot nader order".
+    every: (/** @type {number} */ weeks, /** @type {string} */ days) => (weeks === 1 ? `Elke week op ${days}` : weeks === 2 ? `Om de week op ${days}` : `Elke ${weeks} weken op ${days}`),
+    times: (/** @type {string} */ from, /** @type {string} */ to, /** @type {boolean} */ nextDay) => `${from} – ${to}${nextDay ? ' (tot de volgende dag)' : ''}`,
+    period: (/** @type {string} */ from, /** @type {string | null} */ to) => (to === null ? `vanaf ${from}, tot nader order` : `van ${from} t/m ${to}`),
+    sentence: (/** @type {string} */ every, /** @type {string} */ times, /** @type {string} */ period) => `${every}, ${times}, ${period}`,
+    bookedThrough: (/** @type {string} */ date) => `Geboekt t/m ${date}`,
+    nothingBooked: 'Er is nog niets geboekt.',
+    nextDates: (/** @type {string} */ list) => `Volgende: ${list}`,
+    editedCount: (/** @type {number} */ n) => (n === 1 ? '1 dag individueel aangepast' : `${n} dagen individueel aangepast`),
+    edit: 'Wijzigen',
+    stop: 'Serie stoppen',
+    form: {
+      days: 'Op welke dagen?',
+      interval: 'Hoe vaak?',
+      intervalOption: (/** @type {number} */ n) => (n === 1 ? 'Elke week' : n === 2 ? 'Om de week' : `Elke ${n} weken`),
+      start: 'Van',
+      end: 'Tot',
+      timeHint: 'Tijden staan op de klok van het huishouden. Eindigt een reservering vóór de begintijd, dan loopt ze door tot de volgende dag.',
+      firstDate: 'Eerste dag',
+      openEnded: 'Tot nader order',
+      lastDate: 'Laatste dag',
+      submit: 'Vaste reservering maken',
+      created: (/** @type {number} */ n) => (n === 1 ? 'Vaste reservering gemaakt: 1 reservering geboekt.' : `Vaste reservering gemaakt: ${n} reserveringen geboekt.`),
+      createdSkipped: (/** @type {number} */ n) => (n === 1 ? ' 1 dag is overgeslagen.' : ` ${n} dagen zijn overgeslagen.`),
+    },
+    preview: {
+      title: 'Wat er gebeurt',
+      pickDays: 'Kies minstens één dag om te zien wat er wordt geboekt.',
+      loading: 'Even controleren.',
+      failed: 'Dit kon niet worden gecontroleerd. Je kunt het toch proberen.',
+      through: (/** @type {string} */ date) => `Geboekt t/m ${date}; verder wordt automatisch bijgeboekt.`,
+      throughEnd: (/** @type {string} */ date) => `Geboekt t/m ${date}.`,
+      booked: (/** @type {number} */ n) => (n === 1 ? '1 reservering wordt geboekt' : `${n} reserveringen worden geboekt`),
+      updated: (/** @type {number} */ n) => (n === 1 ? '1 reservering krijgt de nieuwe tijd' : `${n} reserveringen krijgen de nieuwe tijd`),
+      removed: (/** @type {number} */ n) => (n === 1 ? '1 reservering wordt geannuleerd' : `${n} reserveringen worden geannuleerd`),
+      detached: (/** @type {number} */ n) => (n === 1 ? '1 individueel aangepaste reservering blijft staan als losse reservering' : `${n} individueel aangepaste reserveringen blijven staan als losse reservering`),
+      nothing: 'Er verandert niets.',
+      range: (/** @type {string} */ first, /** @type {string} */ last) => (first === last ? `op ${first}` : `van ${first} t/m ${last}`),
+      more: (/** @type {number} */ n) => (n === 1 ? 'En nog 1 dag.' : `En nog ${n} dagen.`),
+      skippedTitle: (/** @type {number} */ n) => (n === 1 ? '1 dag wordt overgeslagen' : `${n} dagen worden overgeslagen`),
+      keptTitle: 'Blijven zoals ze zijn',
+      line: (/** @type {string} */ date, /** @type {string} */ why) => `${date}: ${why}`,
+      whyConflict: (/** @type {string} */ who) => (who === '' ? 'de auto is dan al gereserveerd' : `${who} heeft de auto dan al gereserveerd`),
+      whyInvalid: 'deze tijd bestaat niet, door de overgang naar zomertijd',
+      whyEdited: 'individueel aangepast',
+      whyLinked: 'er is al een rit voor geregistreerd',
+      whyKeptConflict: (/** @type {string} */ who) => (who === '' ? 'de nieuwe tijd botst met een andere reservering' : `de nieuwe tijd botst met ${who}`),
+      clash: (/** @type {string} */ name, /** @type {string} */ date, /** @type {boolean} */ own) =>
+        own ? `Dit overlapt met je andere vaste reservering (bijvoorbeeld ${date}).` : `Dit overlapt met de vaste reservering van ${name} (bijvoorbeeld ${date}).`,
+      limit: (/** @type {number} */ max) => `Je hebt al ${max} vaste reserveringen. Stop er eerst een.`,
+    },
+    editSheet: {
+      title: 'Vaste reservering wijzigen',
+      from: (/** @type {string} */ date) => `Dit geldt voor ${date} en alle volgende dagen. Wat al geweest is of is begonnen, verandert niet.`,
+      overwrite: 'Ook individueel aangepaste dagen overschrijven',
+      overwriteHint: 'Zonder dit vinkje blijven dagen die je apart hebt aangepast zoals ze zijn.',
+      save: 'Wijzigingen opslaan',
+      saved: 'Vaste reservering gewijzigd.',
+    },
+    stopSheet: {
+      title: 'Serie stoppen',
+      from: (/** @type {string} */ date) => `De reserveringen vanaf ${date} worden geannuleerd en er wordt niet meer bijgeboekt. Wat al geweest is of is begonnen, blijft staan.`,
+      cancelEdited: 'Ook individueel aangepaste dagen annuleren',
+      cancelEditedHint: 'Zonder dit vinkje blijven die dagen staan als losse reservering.',
+      confirm: 'Serie stoppen',
+      stopped: 'Vaste reservering gestopt.',
+    },
+    scope: {
+      title: 'Dit is een vaste reservering',
+      editIntro: (/** @type {string} */ rule) => `${rule}. Wat wil je wijzigen?`,
+      cancelIntro: (/** @type {string} */ rule) => `${rule}. Wat wil je annuleren?`,
+      only: 'Alleen deze',
+      onlyEditHint: 'Wijzig alleen deze dag. De rest van de serie blijft zoals het is.',
+      onlyCancelHint: 'Annuleer alleen deze dag. De rest van de serie blijft doorlopen en deze dag komt niet terug.',
+      following: 'Deze en alle volgende',
+      followingHint: 'Wijzig de dagen of tijden vanaf deze dag.',
+      stopHere: 'Serie stoppen vanaf hier',
+      stopHereHint: 'Annuleer deze en alle volgende dagen. Er wordt niet meer bijgeboekt.',
+    },
   },
 
   inbox: {
@@ -711,6 +814,7 @@ export const S = {
         'Een tankbeurt wordt gewijzigd of verwijderd en je aandeel verandert, iemand voert een tankbeurt op jouw naam in, je aandeel wordt als betaald of niet betaald gemarkeerd, of iemand zegt je te hebben betaald.',
         'Een verkeersboete wordt ingevoerd, gewijzigd of verwijderd voor een moment waarop de app jou als bestuurder heeft. Het bedrag en de reden staan er nooit in.',
         'Iemand meldt nieuwe schade aan de auto op het tabblad Auto. Alle anderen horen het één keer, bij de schademelding; wijzigen, repareren of verwijderen stuurt niets.',
+        'Een admin wijzigt of stopt een van je vaste reserveringen (je krijgt één melding, niet één per dag), of de app kan niet alle dagen van een vaste reservering boeken omdat er al iets op staat.',
       ],
       fallback: 'Zonder meldingen laten de Inbox, het tabblad Ritten en het scherm Historie nog steeds alles zien wat op jou wacht.',
     },
@@ -828,6 +932,9 @@ export const S = {
       confirmCancel: 'Deze reservering annuleren? Ze wordt voor iedereen verwijderd en kan niet worden hersteld.',
       saved: 'Opgeslagen.',
       cancelled: 'Reservering geannuleerd.',
+      standing: 'Vast',
+      standingLabel: 'Vaste reservering',
+      stopSeries: 'Serie stoppen',
     },
     usage: {
       newRecord: 'Rit toevoegen',
@@ -875,10 +982,15 @@ export const S = {
         // The monthly totals of the run: left out when nothing was stored or dropped, and for a result from before they existed.
         /** @type {number | undefined} */ m = undefined,
         /** @type {number | undefined} */ x = undefined,
+        // The records of the vaste reserveringen: skipped dates older than the window, and ended series nothing refers to any more.
+        /** @type {number} */ k = 0,
+        /** @type {number} */ v = 0,
       ) =>
         `${r} reserveringen, ${u} ritten, ${f} tankbeurten, ${q} betaalverzoeken, ${t} verkeersboetes, ${e} kilometertoelichtingen, ${d} gerepareerde schademeldingen, ${s} verlopen sessies` +
         (m ? `, ${m} maandtotalen vastgelegd` : '') +
-        (x ? `, ${x} maandtotalen verwijderd` : ''),
+        (x ? `, ${x} maandtotalen verwijderd` : '') +
+        (k ? `, ${k} overgeslagen dagen van vaste reserveringen` : '') +
+        (v ? `, ${v} beëindigde vaste reserveringen` : ''),
       never: 'Nooit',
       lastMaintenance: 'Laatste dagelijkse onderhoudsronde (lokale datum)',
       lastBackup: 'Laatste back-up',
@@ -898,9 +1010,14 @@ export const S = {
         /** @type {number} */ d = 0,
         // The stored monthly totals; left out when the server does not say.
         /** @type {number | undefined} */ m = undefined,
+        // The vaste reserveringen (the rules) and their skipped dates; left out when the server does not say.
+        /** @type {number | undefined} */ v = undefined,
+        /** @type {number | undefined} */ k = undefined,
       ) =>
         `${r} reserveringen, ${u} ritten, ${f} tankbeurten, ${q} betaalverzoeken, ${t} verkeersboetes, ${e} kilometertoelichtingen, ${d} schademeldingen (open en gerepareerd)` +
-        (m === undefined ? '' : `, ${m} vastgelegde maandtotalen`),
+        (m === undefined ? '' : `, ${m} vastgelegde maandtotalen`) +
+        (v === undefined ? '' : `, ${v} vaste reserveringen`) +
+        (k === undefined ? '' : `, ${k} overgeslagen dagen`),
       oldest: 'Oudste item eindigt',
       // A stored monthly total is kept by its month, not by an instant: it has its own row.
       oldestStats: 'Oudste vastgelegde maandtotaal is van',
@@ -918,7 +1035,11 @@ export const S = {
         /** @type {number} */ t = 0,
         /** @type {number} */ e = 0,
         /** @type {number} */ d = 0,
-      ) => `Verwijderd: ${r} reserveringen, ${u} ritten, ${f} tankbeurten, ${t} verkeersboetes, ${e} kilometertoelichtingen en ${d} gerepareerde schademeldingen.`,
+        /** @type {number} */ k = 0,
+        /** @type {number} */ v = 0,
+      ) =>
+        `Verwijderd: ${r} reserveringen, ${u} ritten, ${f} tankbeurten, ${t} verkeersboetes, ${e} kilometertoelichtingen en ${d} gerepareerde schademeldingen` +
+        (k || v ? ` (met ${k} overgeslagen dagen en ${v} beëindigde vaste reserveringen).` : '.'),
       backupNote: 'Back-ups van vóór een opruiming kunnen nog oudere gegevens bevatten tot ze uit de rotatie vallen.',
     },
     // The check of the link with GitHub (the Retention tab): one read of the repository, never an issue.
@@ -960,6 +1081,9 @@ export const S = {
     has_paid_requests: 'Een betaling voor deze tankbeurt, of een latere die ze heeft verrekend, is als betaald gemarkeerd. Markeer ze eerst als niet betaald.',
     fuel_requested: 'Voor de tankbeurt waar deze rit bij hoort, is een betaalverzoek gedaan. Vraag een admin om te wijzigen.',
     already_paid: 'Dat aandeel is al als betaald gemarkeerd.',
+    series_clash: 'Die dagen en tijden overlappen met een andere vaste reservering.',
+    series_limit: 'Je hebt al 3 vaste reserveringen. Stop er eerst een.',
+    series_ended: 'Deze vaste reservering is al gestopt of afgelopen.',
     already_repaired: 'Die schademelding was al als gerepareerd gemarkeerd. De lijst laat zien hoe het nu is.',
     push_disabled: 'Herinneringen staan uit op deze server.',
     no_subscription: 'Dit apparaat is nog niet aangemeld voor herinneringen.',
@@ -1016,6 +1140,13 @@ export const S = {
     after_to: 'De eerste maand mag niet na de laatste liggen.',
     outside_retention: 'Van die maand worden geen totalen bewaard.',
     has_reference: 'Laat @naam, #nummer en GH-nummer weg uit de titel.',
+    invalid_time: 'Vul een geldige tijd in, bijvoorbeeld 09:30.',
+    only_self: 'Een vaste reservering kun je alleen voor jezelf maken.',
+    must_differ_from_start: 'De eindtijd moet anders zijn dan de begintijd.',
+    before_first: 'Mag niet vóór de eerste dag liggen.',
+    self_overlap: 'Deze reservering loopt in zichzelf over. Kies een kortere tijd of een grotere stap in weken.',
+    in_past: 'Mag niet in het verleden liggen.',
+    empty_series: 'Op deze dagen valt niets te boeken. Pas de dagen of de periode aan.',
   },
 };
 

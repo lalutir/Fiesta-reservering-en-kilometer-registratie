@@ -60,7 +60,7 @@ const RAW_DESCRIPTION_MAX = 20_000;
  * this list ends up in the issue; anything else is "unknown", never an error: an old copy of the app on a phone may
  * send a name this server does not know, and that must not stop the feedback. test/feedback.test.ts ties the list to app.js.
  */
-export const SCREENS: readonly string[] = ['home', 'agenda', 'reserve', 'inbox', 'usage', 'fuel', 'tickets', 'stats', 'history', 'car', 'account'];
+export const SCREENS: readonly string[] = ['home', 'agenda', 'reserve', 'series', 'inbox', 'usage', 'fuel', 'tickets', 'stats', 'history', 'car', 'account'];
 
 let versionOfApp: string | undefined;
 /** The version in package.json (a constant for now), for the context block; "unknown" when it cannot be read. */

@@ -42,6 +42,11 @@ without regard to case, and a "Do not use" term only as a whole word.
 | Concept | English name | Use | Do not use | Notes |
 | --- | --- | --- | --- | --- |
 | Reservation | reservation | reservering | boeking, reservatie | The verb is "reserveren". The tab is called "Boeken": "Reserveren" does not fit the tab bar at 320 px. |
+| Standing reservation | standing reservation | vaste reservering | herhaalreservering, terugkerende reservering | A weekly rule (days, every 1 to 4 weeks, times, a first day and an end day or "tot nader order") that the app turns into ordinary reservations. The screen is "Vaste reserveringen". The word "serie" is only used in "Serie stoppen" and "Deze en alle volgende". |
+| Repeat | repeat | herhalen | | The control on Boeken: "Herhalen" with "Eenmalig" and "Wekelijks". |
+| Only this date | only this | alleen deze | | The choice that changes or cancels one date of a standing reservation and leaves the rest alone. |
+| This and all following | this and all following | deze en alle volgende | | The choice that changes the days or times from one date on. What is behind us does not change. |
+| Stop the series | stop series | serie stoppen | | Ends a standing reservation from a date on. The button on the screen and the choice "Serie stoppen vanaf hier". |
 | Suggestion for someone else | suggestion | voorstel | suggestie | The other person approves it ("goedkeuren") or declines it ("afwijzen"). |
 | Approve, decline, withdraw | approve, decline, withdraw | goedkeuren, afwijzen, intrekken | accepteren, weigeren | |
 | Drive | drive | rit | tocht | Tab: "Ritten". |

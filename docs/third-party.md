@@ -7,7 +7,7 @@ The server has no runtime dependencies. What is copied into the repository (not 
 The shapes of the icons are from **Lucide** (https://lucide.dev), taken from the `lucide-static` package, version 0.468.0,
 and drawn with `createElementNS` so there is no markup string and no external file. Lucide is licensed under the ISC
 licence; portions come from Feather (MIT), which is covered by the same notice. The package is not a dependency: only the
-path data of the 22 icons in use was copied. One exception: the path of `message-square` (the Feedback icon) was written from memory of Lucide's shape, because `lucide-static` was not installed where it was added, so it was not compared with 0.468.0; it draws a speech bubble either way. The licence text:
+path data of the 23 icons in use was copied. Two exceptions: the paths of `message-square` (the Feedback icon) and `repeat` (the mark of a vaste reservering, two arrows chasing each other) were written from memory of Lucide's shapes, because `lucide-static` was not installed where they were added, so they were not compared with 0.468.0; they draw a speech bubble and a loop of arrows either way. The licence text:
 
 ```text
 ISC License

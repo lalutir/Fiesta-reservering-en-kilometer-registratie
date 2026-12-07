@@ -536,6 +536,66 @@ try {
     expect(output.includes('"path":"/api/calendar/[redacted]"'), 'the access log has the redacted path');
   });
 
+  // Standing weekly reservations (docs/API.md "Standing reservations"). Three dates, 5, 12 and 19 days from today at 03:00 to
+  // 04:00 household time: far from the reservation of the earlier checks (tomorrow), so nothing collides and the numbers are exact.
+  await check('standing reservations: a preview writes nothing, creating books the three dates, an occurrence blocks others and a deleted one is skipped for good, a change is previewed from a date and stopping ends the series', async () => {
+    const json = { 'Content-Type': 'application/json', Cookie: cookie };
+    const send = (method, url, body) => fetch(`${base}${url}`, { method, headers: json, body: body === undefined ? undefined : JSON.stringify(body) });
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam' }).format(new Date());
+    const [year, month, dayOfMonth] = today.split('-').map(Number);
+    const plus = (days) => new Date(Date.UTC(year, month - 1, dayOfMonth + days)).toISOString().slice(0, 10);
+    const weekday = (days) => (new Date(Date.UTC(year, month - 1, dayOfMonth + days)).getUTCDay() + 6) % 7;
+    const rule = { weekdays: [weekday(5)], intervalWeeks: 1, startTime: '03:00', endTime: '04:00', firstDate: plus(5), endDate: plus(19), note: '' };
+    const mine = async (id) => (await (await send('GET', '/api/reservations')).json()).items.filter((r) => r.series?.id === id);
+
+    expect((await fetch(`${base}/api/series`)).status === 401, 'anonymous list');
+    expect((await fetch(`${base}/api/series`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status === 401, 'anonymous create');
+    expect((await (await send('GET', '/api/series')).json()).items.length === 0, 'no series to begin with');
+    const before = (await (await send('GET', '/api/reservations')).json()).items.length;
+
+    // A preview answers 200 and stores nothing; a wrong rule is a 200 refusal as a preview and a 422 for real.
+    const preview = await send('POST', '/api/series', { ...rule, preview: true });
+    const previewed = await preview.json();
+    expect(preview.status === 200 && previewed.preview === true && previewed.ok === true && previewed.result.booked === 3, `preview: ${preview.status} ${JSON.stringify(previewed)}`);
+    expect((await (await send('GET', '/api/series')).json()).items.length === 0, 'a preview made no series');
+    expect((await (await send('GET', '/api/reservations')).json()).items.length === before, 'a preview booked nothing');
+    const wrong = { ...rule, endTime: '03:00' };
+    const refused = await send('POST', '/api/series', { ...wrong, preview: true });
+    const refusal = await refused.json();
+    expect(refused.status === 200 && refusal.ok === false && refusal.refusal.status === 422, `a refused preview is data: ${refused.status} ${JSON.stringify(refusal)}`);
+    expect((await send('POST', '/api/series', wrong)).status === 422, 'the same rule for real is a 422');
+
+    // Create: three confirmed reservations of the caller, each one marked as a date of the series.
+    const made = await send('POST', '/api/series', rule);
+    const created = await made.json();
+    expect(made.status === 201 && created.result.booked === 3 && created.result.skipped.length === 0, `create: ${made.status} ${JSON.stringify(created.result)}`);
+    const id = created.series.id;
+    const dates = await mine(id);
+    expect(dates.length === 3 && dates.every((r) => r.status === 'confirmed' && r.series.edited === false && r.seriesCan?.stop === true), `three dates: ${JSON.stringify(dates.map((r) => r.series))}`);
+    expect(dates.map((r) => r.series.date).join() === [plus(5), plus(12), plus(19)].join(), 'on the three days of the rule');
+    expect((await send('GET', `/api/series/${id}`)).status === 200, 'the series can be read');
+    expect((await send('POST', '/api/reservations', { start: dates[0].start, end: dates[0].end })).status === 409, 'an occurrence blocks the car like any reservation');
+
+    // Cancelling one date skips it for good: the series keeps two and a second look does not bring it back.
+    expect((await send('DELETE', `/api/reservations/${dates[1].id}`)).status === 204, 'cancel one date');
+    expect((await mine(id)).length === 2, 'two dates left');
+
+    // The change is a question first: nothing moves until it is asked for real.
+    const change = await send('PATCH', `/api/series/${id}`, { endTime: '04:30', from: plus(19), preview: true });
+    const changed = await change.json();
+    expect(change.status === 200 && changed.ok === true && changed.result.updated === 1, `change preview: ${change.status} ${JSON.stringify(changed)}`);
+    expect((await mine(id)).every((r) => r.end === dates.find((d) => d.id === r.id).end), 'the preview moved nothing');
+
+    // Stopping: the preview counts the two that are left, the real stop removes them, and a stopped series cannot be stopped again.
+    const stopPreview = await (await send('POST', `/api/series/${id}/stop`, { preview: true })).json();
+    expect(stopPreview.ok === true && stopPreview.result.removed === 2, `stop preview: ${JSON.stringify(stopPreview)}`);
+    expect((await mine(id)).length === 2, 'the preview removed nothing');
+    expect((await send('POST', `/api/series/${id}/stop`, {})).status === 200, 'stop');
+    expect((await mine(id)).length === 0, 'the dates are gone');
+    expect((await (await send('GET', '/api/reservations')).json()).items.length === before, 'and nothing else changed');
+    expect((await send('POST', `/api/series/${id}/stop`, {})).status === 409, 'a stopped series is over');
+  });
+
   // Without GITHUB_TOKEN and GITHUB_REPO (both cleared above) the feedback form is off and nothing is ever sent.
   await check('feedback is off without GITHUB_TOKEN and GITHUB_REPO: the session says so and a send is a clean 503', async () => {
     const asAdmin = { 'Content-Type': 'application/json', Cookie: cookie };

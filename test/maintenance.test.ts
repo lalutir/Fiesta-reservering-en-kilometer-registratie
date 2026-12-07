@@ -302,6 +302,74 @@ test('startMaintenance keeps the process free to exit (the timer is unref-ed) an
   handle.stop();
 });
 
+/** A standing weekly reservation straight into the table (bypassing the API): `weekdays` is the bit mask, bit 0 = Monday. */
+function addSeries(e: Env, username: string, weekdays: number, firstDate: string): number {
+  addUser(e.db, username);
+  const userId = one<{ id: number }>(e.db, 'SELECT id FROM users WHERE username = ?', username)?.id as number;
+  const now = e.clock.now().toISOString();
+  return run(
+    e.db,
+    `INSERT INTO reservation_series (user_id, weekdays, interval_weeks, start_time, end_time, first_date, anchor_date, end_date, note, created_at, updated_at)
+     VALUES (?, ?, 1, '10:00', '12:00', ?, ?, NULL, '', ?, ?)`,
+    userId,
+    weekdays,
+    firstDate,
+    firstDate,
+    now,
+    now,
+  ).lastInsertRowid;
+}
+
+const bookedOf = (db: Db, seriesId: number): number => one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM reservations WHERE series_id = ?', seriesId)?.n ?? 0;
+
+test('start-up books the dates of a standing reservation before it takes the backup of the day, so the backup has them, and does not wait for the daily gate', (tctx) => {
+  const e = setup(tctx);
+  const series = addSeries(e, 'anna', 1, '2026-06-15');
+  assert.equal(bookedOf(e.db, series), 0, 'a series row with nothing booked yet, as after a restore or a long stop');
+
+  startMaintenance(e.ctx).stop();
+  const booked = bookedOf(e.db, series);
+  assert.ok(booked > 20, `about half a year of Mondays: ${booked}`);
+  const line = e.logs.find((l) => l['event'] === 'series.extended');
+  assert.equal(line?.['booked'], booked, 'and it says so');
+  assert.equal(line?.['failed'], 0);
+  assert.equal(getMeta(e.db, 'last_maintenance_day'), '2026-06-15');
+  const copy = openDb(path.join(backupDir(e.dir), 'car-2026-06-15.db'));
+  try {
+    assert.equal(bookedOf(copy, series), booked, 'the backup of the day was taken after the top-up: it holds the new bookings');
+  } finally {
+    copy.close();
+  }
+
+  // A restart on the same day, the daily work being done: the top-up still looks, finds nothing to do, and says nothing.
+  const logs = e.logs.length;
+  startMaintenance(e.ctx).stop();
+  assert.equal(bookedOf(e.db, series), booked);
+  assert.equal(e.logs.slice(logs).some((l) => l['event'] === 'series.extended'), false);
+});
+
+test('a top-up that fails at start-up is logged and never stops the purge or the backup of the day', (tctx) => {
+  const e = setup(tctx);
+  const broken = addSeries(e, 'anna', 1, '2026-06-15');
+  const fine = addSeries(e, 'ben', 2, '2026-06-16');
+  // Every booking for the first series is refused by the database; the other series is not affected.
+  e.db.exec(`CREATE TRIGGER no_bookings BEFORE INSERT ON reservations WHEN NEW.series_id = ${broken} BEGIN SELECT RAISE(ABORT, 'no'); END`);
+
+  assert.doesNotThrow(() => startMaintenance(e.ctx).stop());
+  assert.equal(bookedOf(e.db, broken), 0);
+  assert.ok(bookedOf(e.db, fine) > 20, 'the other series was topped up');
+  assert.deepEqual({ ...e.logs.find((l) => l['event'] === 'series.extend_failed') }, { event: 'series.extend_failed', id: broken, error: 'Error' });
+  assert.equal((e.logs.find((l) => l['event'] === 'series.extended') as Record<string, unknown>)['failed'], 1);
+  assert.ok(e.logs.some((l) => l['event'] === 'backup.created'), 'the backup was taken');
+  assert.equal(getMeta(e.db, 'last_maintenance_day'), '2026-06-15', 'and so was the daily purge');
+
+  // Half an hour later the tick tries again; once the fault is gone the dates come in.
+  e.db.exec('DROP TRIGGER no_bookings');
+  e.clock.advance(30 * 60_000);
+  tick(e.ctx);
+  assert.ok(bookedOf(e.db, broken) > 20, 'the next tick books what start-up could not');
+});
+
 test('a backup taken at schema v1 restores, and the app then upgrades it to the current version with the data intact', (tctx) => {
   const e = setup(tctx);
   e.db.close();
@@ -454,6 +522,36 @@ test('a backup taken at schema v7 restores, and the app then upgrades it to v8 w
   const before = openDb(copy, MIGRATIONS.slice(0, 7));
   assert.equal(schemaVersion(before), 7);
   assert.deepEqual(many(before, "SELECT name FROM sqlite_master WHERE name IN ('api_tokens', 'calendar_feeds')"), []);
+  before.close();
+});
+
+test('a backup taken at schema v8 restores, and the app then upgrades it to v9 with the data intact, every reservation a one-off and the series tables empty', (tctx) => {
+  const e = setup(tctx);
+  e.db.close();
+  // What the release before the standing reservations wrote: a v8 file with a reservation, a drive and a token.
+  const v8File = path.join(e.dir, 'old-v8.db');
+  const old = openDb(v8File, MIGRATIONS.slice(0, 8));
+  addUser(old, 'anna');
+  run(old, "INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, created_at, updated_at) VALUES (1, 1, 'confirmed', '2026-06-20T08:00:00.000Z', '2026-06-20T10:00:00.000Z', 'groceries', 'now', 'now')");
+  run(old, "INSERT INTO usage (user_id, start_utc, end_utc, odometer_start, odometer_end, created_by, created_at, updated_at) VALUES (1, '2026-06-14T08:00:00.000Z', '2026-06-14T10:00:00.000Z', 100, 160, 1, 'now', 'now')");
+  run(old, "INSERT INTO api_tokens (user_id, name, token_hash, created_at) VALUES (1, 'x', ?, '2026-06-15T09:00:00.000Z')", 'a'.repeat(64));
+  assert.equal(schemaVersion(old), 8);
+  old.close();
+
+  restoreBackup(e.config, v8File, e.clock.now());
+  const upgraded = openDb(dbPath(e.dir));
+  assert.equal(schemaVersion(upgraded), SCHEMA_VERSION);
+  assert.deepEqual(many(upgraded, 'SELECT note, series_id, series_date, series_edited FROM reservations'), [{ note: 'groceries', series_id: null, series_date: null, series_edited: 0 }]);
+  assert.deepEqual(many(upgraded, 'SELECT odometer_start, odometer_end FROM usage'), [{ odometer_start: 100, odometer_end: 160 }]);
+  assert.equal(many(upgraded, 'SELECT id FROM api_tokens').length, 1, 'the token of the backup is still there');
+  assert.deepEqual(many(upgraded, 'SELECT id FROM reservation_series'), [], 'nobody has a series after the upgrade');
+  assert.deepEqual(many(upgraded, 'SELECT series_id FROM reservation_series_skips'), []);
+  const copy = path.join(backupDir(e.dir), 'pre-migrate-v8.db');
+  assert.ok(fs.existsSync(copy), 'the upgrade left its own copy');
+  upgraded.close();
+  const before = openDb(copy, MIGRATIONS.slice(0, 8));
+  assert.equal(schemaVersion(before), 8);
+  assert.deepEqual(many(before, "SELECT name FROM sqlite_master WHERE name IN ('reservation_series', 'reservation_series_skips')"), []);
   before.close();
 });
 

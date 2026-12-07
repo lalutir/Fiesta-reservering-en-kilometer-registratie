@@ -253,6 +253,30 @@ test('Fields.date: absent is required unless optional, and it is reported with t
   assert.deepEqual(f.errors, { missing: 'required', other: 'too_long' });
 });
 
+test('Fields.timeOfDay: strictly HH:MM, 00:00 to 23:59, and a code per mistake', () => {
+  const ok = new Fields({ a: '00:00', b: '09:05', c: '23:59', d: '12:30' });
+  assert.deepEqual([ok.timeOfDay('a'), ok.timeOfDay('b'), ok.timeOfDay('c'), ok.timeOfDay('d')], ['00:00', '09:05', '23:59', '12:30']);
+  assert.deepEqual(ok.errors, {});
+  for (const bad of ['24:00', '9:05', '09:5', '09:60', '12:30:00', '12.30', '1230', ' 12:30', '12:30 ', '', 'noon', 1230, null, true, ['12:30']]) {
+    assert.deepEqual(errorsOf({ t: bad }, (f) => void f.timeOfDay('t')), { t: 'invalid_time' }, JSON.stringify(bad));
+  }
+  assert.deepEqual(errorsOf({}, (f) => void f.timeOfDay('t')), { t: 'required' }, 'absent is required');
+  assert.deepEqual(errorsOf({}, (f) => void f.timeOfDay('t', { optional: true })), {}, 'unless it is optional');
+  assert.equal(new Fields({}).timeOfDay('t', { optional: true }), undefined);
+});
+
+test('Fields.weekdays: distinct integers 0 to 6, returned sorted; empty is required, everything else is invalid_value', () => {
+  assert.deepEqual(new Fields({ w: [6, 0, 3] }).weekdays('w'), [0, 3, 6], 'sorted');
+  assert.deepEqual(new Fields({ w: [2] }).weekdays('w'), [2]);
+  assert.deepEqual(new Fields({ w: [0, 1, 2, 3, 4, 5, 6] }).weekdays('w'), [0, 1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(errorsOf({ w: [] }, (f) => void f.weekdays('w')), { w: 'required' }, 'nothing chosen');
+  assert.deepEqual(errorsOf({}, (f) => void f.weekdays('w')), { w: 'required' }, 'absent');
+  assert.deepEqual(errorsOf({}, (f) => void f.weekdays('w', { optional: true })), {});
+  for (const bad of [[7], [-1], [1.5], ['1'], [null], [1, 1], [0, 7], 'monday', 3, null, {}, true]) {
+    assert.deepEqual(errorsOf({ w: bad }, (f) => void f.weekdays('w')), { w: 'invalid_value' }, JSON.stringify(bad));
+  }
+});
+
 test('windowStartDate is the local calendar day of the window start, not the UTC day', () => {
   // 2026-06-15T10:00Z is 12:00 in Amsterdam: six months back is 2025-12-15 12:00 local.
   assert.equal(windowStartDate(new Date('2026-06-15T10:00:00.000Z'), 'Europe/Amsterdam', 6), '2025-12-15');

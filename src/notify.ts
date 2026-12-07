@@ -130,7 +130,14 @@ export type Events = {
   };
   /** A damage report was filed: everybody else who is active is told. Nothing is sent when it is edited, deleted or repaired. */
   'damage.created': { actor: Actor; report: { id: number; location: string; description: string } };
+  /** An admin changed or stopped somebody else's standing reservation: the holder is told once for the whole operation. `from` is the first date it applies to. */
+  'series.changed': { actor: Actor; series: { id: number }; holder: Person; change: 'edited' | 'stopped'; from: string };
+  /** The app booked more dates of a standing reservation and some were already taken. The actor is the system (SYSTEM_ACTOR), so the holder is told. */
+  'series.conflict': { actor: Actor; series: { id: number }; holder: Person; dates: string[] };
 };
+
+/** The one who "did" what no person did (the daily top-up of a standing reservation). Its id matches no user, so nobody is dropped as the actor. */
+export const SYSTEM_ACTOR: Actor = { id: 0, displayName: 'De app' };
 
 // ------------------------------------------------------------------- the table
 
@@ -392,6 +399,22 @@ const damageCreated = row<Events['damage.created'], Audience>({
   tag: (e) => `damage-${e.report.id}`,
 });
 
+// ---- standing reservations
+
+const seriesChanged = row<Events['series.changed'], Audience>({
+  who: (e) => [{ userId: e.holder.id }],
+  text: (e) => T.seriesChangedByOther({ actor: e.actor.displayName, change: e.change, from: e.from }),
+  link: () => '/#/series',
+  tag: (e) => `series-${e.series.id}`,
+});
+
+const seriesConflict = row<Events['series.conflict'], Audience>({
+  who: (e) => (e.dates.length > 0 ? [{ userId: e.holder.id }] : []),
+  text: (e) => T.seriesConflicts({ dates: e.dates }),
+  link: () => '/#/series',
+  tag: (e) => `series-${e.series.id}-conflict`,
+});
+
 /** The table. Each row is the whole definition of one event. */
 export const EVENTS: EventTable<Events> = {
   'reservation.suggested': reservationSuggested,
@@ -404,6 +427,8 @@ export const EVENTS: EventTable<Events> = {
   'fuel.paid': fuelPaid,
   'ticket.changed': ticketChanged,
   'damage.created': damageCreated,
+  'series.changed': seriesChanged,
+  'series.conflict': seriesConflict,
 };
 
 // ------------------------------------------------------------------- the engine

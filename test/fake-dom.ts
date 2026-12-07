@@ -173,6 +173,11 @@ export class FakeElement extends FakeNode {
   removeEventListener(type: string, fn: Listener): void {
     this.listeners.set(type, (this.listeners.get(type) ?? []).filter((l) => l !== fn));
   }
+  /** What the page does to tell the listeners of a control that its value was set by code (the unsent-input store listens for it). */
+  dispatchEvent(event: { type: string }): boolean {
+    void this.fire(event.type);
+    return true;
+  }
 
   /**
    * Runs the listeners like the browser does: all of them, one after the other, up to their first await. Then the

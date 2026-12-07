@@ -112,10 +112,14 @@ function meBody(ctx: Ctx, owner: Principal): Record<string, unknown> {
   };
 }
 
-/** A reservation as the token API shows it: what the app shows, without the buttons (`can`), which mean nothing to a script. */
+/**
+ * A reservation as the token API shows it: what the app shows, without the buttons (`can`, and `seriesCan` of a standing
+ * reservation's occurrence), which mean nothing to a script. The `series` info itself (which series, the rule date, the rule) stays.
+ */
 function withoutCan(item: ReservationDto): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...item };
   delete copy['can'];
+  delete copy['seriesCan'];
   return copy;
 }
 

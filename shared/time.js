@@ -244,6 +244,49 @@ export function daysBetween(fromKey, toKey) {
 }
 
 /**
+ * 'YYYY-MM-DD' of an epoch millisecond that is midnight UTC on a calendar day (the inverse of utcDay).
+ * @param {number} ms
+ */
+function keyOfUtcDay(ms) {
+  const d = new Date(ms);
+  return `${pad(d.getUTCFullYear(), 4)}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+/**
+ * The calendar day `days` after (or before, when negative) a date. Counted in UTC, so a clock change is no
+ * different from any other day. Crosses months and years.
+ * @param {string} key 'YYYY-MM-DD'
+ * @param {number} days
+ * @returns {string}
+ */
+export function addDateKeyDays(key, days) {
+  const p = parseDateKey(key);
+  if (!p) throw new RangeError('Invalid calendar date');
+  return keyOfUtcDay(utcDay(p.year, p.month, p.day) + days * DAY_MS);
+}
+
+/**
+ * The weekday of a calendar date with Monday first: 0 = Monday ... 6 = Sunday (the Agenda's week, and the
+ * weekday bits of a standing reservation).
+ * @param {string} key 'YYYY-MM-DD'
+ * @returns {number}
+ */
+export function weekdayIndex(key) {
+  const p = parseDateKey(key);
+  if (!p) throw new RangeError('Invalid calendar date');
+  return (new Date(utcDay(p.year, p.month, p.day)).getUTCDay() + 6) % 7;
+}
+
+/**
+ * The Monday of the Monday-first week that contains a calendar date (the date itself when it is a Monday).
+ * @param {string} key 'YYYY-MM-DD'
+ * @returns {string}
+ */
+export function mondayOf(key) {
+  return addDateKeyDays(key, -weekdayIndex(key));
+}
+
+/**
  * The same day and month `years` later, the day clamped to the length of the month (29 Feb + 1 year = 28 Feb).
  * @param {string} key 'YYYY-MM-DD'
  * @param {number} years may be negative

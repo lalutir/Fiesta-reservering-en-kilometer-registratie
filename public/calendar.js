@@ -7,7 +7,7 @@
 // so a day with 23 or 25 hours (the DST changes) is still one day. Only the step from an instant
 // to the key of its local day (localDateKey) needs the household time zone, and that comes from
 // shared/time.js, the same file the server uses. Keys compare correctly as strings.
-import { DISPLAY_LOCALE, addCalendarMonths, daysInMonth, formatLocal, localDateKey } from '../shared/time.js';
+import { DISPLAY_LOCALE, addCalendarMonths, addDateKeyDays, daysInMonth, formatLocal, localDateKey, mondayOf, weekdayIndex } from '../shared/time.js';
 
 /** @typedef {'list' | 'day' | '3days' | 'week' | 'month'} ViewName */
 /** @typedef {{ min: string, max: string }} KeyWindow first and last day that can be shown (inclusive) */
@@ -16,7 +16,6 @@ import { DISPLAY_LOCALE, addCalendarMonths, daysInMonth, formatLocal, localDateK
 /** The views in the order of the switcher; List is the default and has no date. */
 export const VIEWS = /** @type {const} */ (['list', 'day', '3days', 'week', 'month']);
 
-const DAY_MS = 86_400_000;
 const KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** @param {number} n @param {number} [width] */
@@ -50,31 +49,17 @@ function requireKey(key) {
 /** @param {number} year @param {number} month 1-12 @param {number} day */
 const keyOf = (year, month, day) => `${pad(year, 4)}-${pad(month)}-${pad(day)}`;
 
-/**
- * The key `days` calendar days after (or before, when negative) a valid key.
- * @param {string} key
- * @param {number} days
- * @returns {string}
- */
-export function shiftKey(key, days) {
-  const p = requireKey(key);
-  const t = new Date(Date.UTC(p.year, p.month - 1, p.day) + days * DAY_MS);
-  return keyOf(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
-}
+// Calendar-day arithmetic and "the Monday-first week" live in shared/time.js: the standing reservations (src/series-rule.ts)
+// count their weeks with the same functions, so what the Agenda shows and what a rule books can never disagree.
 
-/**
- * Monday is 0 and Sunday is 6 (weeks start on Monday).
- * @param {string} key
- */
-export function weekdayIndex(key) {
-  const p = requireKey(key);
-  return (new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay() + 6) % 7;
-}
+/** The key `days` calendar days after (or before, when negative) a valid key. */
+export const shiftKey = addDateKeyDays;
 
-/** The Monday of the week that holds the key. @param {string} key */
-export function weekStartKey(key) {
-  return shiftKey(key, -weekdayIndex(key));
-}
+/** Monday is 0 and Sunday is 6 (weeks start on Monday). */
+export { weekdayIndex };
+
+/** The Monday of the week that holds the key. */
+export const weekStartKey = mondayOf;
 
 /** The first day of the month that holds the key. @param {string} key */
 export function monthStartKey(key) {

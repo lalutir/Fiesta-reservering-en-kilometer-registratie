@@ -1231,6 +1231,66 @@ header is there and parses); whether an inaccessible private repository is answe
 (secondary) rate limits stop an issue now and then (the app answers *wait a moment*); and how this looks and feels on
 a real phone and with a screen reader.
 
+### Standing reservations (schema v9)
+
+**Updating from the version with the feedback link or the access tokens (schema v8).** The first start of this
+version upgrades the database once more, to schema v9: two new tables (`reservation_series` and
+`reservation_series_skips`), three new columns on `reservations` (`series_id`, `series_date`, `series_edited`) and
+two indexes. Nothing is rewritten and nothing is back-filled: every reservation that exists keeps being a one-off
+reservation, and nobody has a series until they make one. The same rules apply as for the earlier upgrades, with
+another copy, `/data/backups/pre-migrate-v8.db`:
+
+- Take a backup first (section 12). Right before the upgrade the app writes a full copy of the database as it was
+  to `/data/backups/pre-migrate-v8.db`, once, not rotated and not deleted by the daily clean-up. It holds password
+  hashes, token digests and calendar secrets like every backup, so treat it as a secret and delete it
+  (`docker compose exec app rm /data/backups/pre-migrate-v8.db`) once you are happy with the new version. If it
+  cannot be written (disk full) the app refuses to start and the database is left untouched.
+- **Going back:** stop the app, restore that file with the restore command from section 11, and start the
+  previous version. That loses everything written after the upgrade, including every standing reservation and every
+  reservation made from one, and an older app refuses to open a v9 database. If you go back and later try the update
+  again, delete `pre-migrate-v8.db` first: the app never overwrites an existing copy.
+- If you come from an older version than v8, the app upgrades straight to v9 in one start and writes only the copy
+  of the version it found.
+- The phones pick up the new screens by themselves: the app files are cached under a new name (`car-static-v12`).
+
+**What it does.** A member makes a weekly rule (weekdays, every 1 to 4 weeks, a start and an end time, a first date,
+an end date or none) for themselves, on the *Boeken* screen (*Wekelijks*) or under *Vaste reserveringen*. The app turns
+the rule into ordinary confirmed reservations, only inside the 6-month window, and books more as the window moves:
+when the series is made, at every start-up of the app and every 30 minutes (the same timer that runs the daily
+clean-up and backup, without waiting for its day). Everything that works for a reservation works for these: the
+overlap rule, the kilometre registration and its pending list, reminders, tickets, fuel, statistics and the calendar
+feed.
+
+- **Guard rails**, all in one table in `src/series-rule.ts` (a constant, not a setting): at most 3 active series per person, every 1 to 4
+  weeks, a reservation of less than 24 hours on the wall clock, and a rule must not overlap another active series'
+  rule within the next 12 months.
+- **A date that is taken** (another reservation is already there) is skipped for good and recorded, so the next top-up
+  does not try again. A date that somebody cancelled is skipped for good too.
+- **Times are wall-clock times** in the household time zone: 10:00 stays 10:00 after the clocks change. A time that
+  does not exist (the hour skipped in spring) is moved forward; a time that happens twice (autumn) takes the first.
+  A date whose end would not come after its start is recorded as skipped and never booked.
+- **Retention.** The reservations of a series are purged by their end like any reservation. Skip records older than
+  the window start are purged, and so is an ended series that nothing references any more. A series without an end
+  date is never purged. The admin Retention tab and `npm run cli -- purge` show the two new counts.
+- **Deactivating a person** stops their series from today in the same transaction: every future reservation of a
+  series is cancelled (also an individually changed one, unless a drive is linked to it) and nothing is booked for them
+  any more. History stays. Reactivating the person does **not** bring the series back: they make a new one. Their
+  other future one-off reservations stay as they are (as before).
+- **Pushes.** When an admin changes or stops somebody's series, that person gets exactly one notification (a change that
+  saves what is already there tells nobody). When a top-up finds a date that is taken, the holder gets one notification
+  per series per run. Both are in the Dutch text module and are switched off with `PUSH_ENABLED=false` like the others.
+- **A change from a date on never double-books.** A date whose new time is taken keeps its current booking and the preview
+  lists it as a conflict. That also holds when what is in the way is another date of the same series that stays where it is
+  (a shift to a night slot that runs into the next morning's old slot): which dates really move is settled first, and only
+  then is anything written, so no two confirmed reservations overlap afterwards.
+
+**Checklist after the update:** [ ] `docker compose exec app ls -l /data/backups` lists `pre-migrate-v8.db`;
+[ ] *Boeken* > *Wekelijks*: pick a weekday, see the preview, make the series; the dates show in the Agenda with a repeat
+mark; [ ] *Vaste reserveringen* lists it and *Serie stoppen* removes the future dates.
+
+**Not verified:** real phones and a screen reader on the new screens, real push delivery of the two new
+notifications, Docker, Caddy, and the live database (the upgrade is tested on synthetic v8 files and a v8 backup).
+
 ### Switching things off
 
 - Reminders and every other push (a new fill-up, and everything somebody else does on your behalf):

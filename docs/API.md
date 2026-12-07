@@ -153,11 +153,45 @@ Query (all optional): `from` and `to` (instants like `2026-06-01T00:00:00.000Z`,
         "kmUserName": null
       },
       "kmState": "registered"
+    },
+    {
+      "id": 13,
+      "userId": 3,
+      "userName": "Ben",
+      "createdBy": 3,
+      "createdByName": "Ben",
+      "status": "confirmed",
+      "suggestion": false,
+      "start": "2026-06-18T07:00:00.000Z",
+      "end": "2026-06-18T09:00:00.000Z",
+      "note": "gym",
+      "createdAt": "2026-06-10T08:00:00.000Z",
+      "updatedAt": "2026-06-10T08:00:00.000Z",
+      "drive": null,
+      "kmState": "missing",
+      "series": {
+        "id": 2,
+        "date": "2026-06-18",
+        "edited": false,
+        "rule": {
+          "weekdays": [3],
+          "intervalWeeks": 1,
+          "startTime": "09:00",
+          "endTime": "11:00",
+          "firstDate": "2026-06-18",
+          "endDate": null,
+          "note": "gym"
+        }
+      }
     }
   ],
   "window": { "from": "2025-12-15T11:00:00.000Z", "to": "2026-12-15T11:00:00.000Z" }
 }
 ```
+
+The second item is one date of a **standing reservation** (a weekly rule that the app turns into ordinary reservations); a
+reservation that was not made by a rule has no `series` key at all. The `series` fields are in the table below. The
+`seriesCan` buttons that the app shows are not part of this answer, and a script has no way to change a series.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -185,6 +219,16 @@ Query (all optional): `from` and `to` (instants like `2026-06-01T00:00:00.000Z`,
 | `kmUserId` | number or null | In `drive`: for `person`, whose. |
 | `kmUserName` | string or null | In `drive`: their display name. |
 | `kmState` | string | `registered`, `draft` or `missing`. |
+| `series` | object | Only on a date of a standing reservation: which series it belongs to, and its rule. |
+| `date` | string | In `series`: the rule date that names this reservation (`YYYY-MM-DD`). It does not change when the reservation is moved to another day. |
+| `edited` | boolean | In `series`: this date was changed on its own (its time or its note). |
+| `rule` | object | In `series`: the rule as it is now, so for an earlier date it may differ from what was agreed then. |
+| `weekdays` | array | In `rule`: the weekdays, Monday is 0 and Sunday is 6. |
+| `intervalWeeks` | number | In `rule`: every this many weeks (1 to 4), counted from the week of the first date. |
+| `startTime` | string | In `rule`: `HH:MM` on the household's wall clock. |
+| `endTime` | string | In `rule`: `HH:MM`; earlier than `startTime` means the next day. |
+| `firstDate` | string | In `rule`: the first date that is booked (`YYYY-MM-DD`). |
+| `endDate` | string or null | In `rule`: the last date, or `null` for until further notice. |
 
 ## `GET /api/v1/stats`
 

@@ -1,16 +1,18 @@
 import { get, patch, post } from '../api.js';
-import { dateTimeField, driverSelect, field, h, nextFullHour, readRange, saveErrorText, showFieldErrors } from '../dom.js';
+import { dateTimeField, driverSelect, field, focusFirstInvalid, h, nextFullHour, readRange, saveErrorText, showFieldErrors } from '../dom.js';
 import { persistForm, restoredLine } from '../drafts.js';
+import { askPreview, livePreview, previewPanel, saveErrorText as seriesErrorText, seriesFields } from '../seriesform.js';
 import { S } from '../strings.js';
-import { button, linkButton } from '../ui.js';
+import { button, linkButton, segmented } from '../ui.js';
 
 // A form: never re-rendered in the background, so typing is not lost.
 export const live = false;
 
 /**
- * New reservation / suggestion, or (with an id in the route) edit one.
+ * New reservation / suggestion, or (with an id in the route) edit one. A new one is a single reservation (Eenmalig) or a
+ * weekly rule (Wekelijks, a vaste reservering) for yourself; #/reserve?mode=weekly opens the second.
  * @param {import('../api.js').App} app
- * @param {{ arg: string | undefined }} route
+ * @param {{ arg: string | undefined, query?: URLSearchParams }} route
  * @returns {Promise<HTMLElement>}
  */
 export async function render(app, route) {
@@ -38,22 +40,68 @@ export async function render(app, route) {
   const hint = h('p', { class: 'hint', text: S.reserve.suggestionHint, hidden: true });
   const formError = h('p', { class: 'form-error', role: 'alert', hidden: true });
 
+  // Wekelijks: the rule fields and what the server says a save would do. Only a new reservation can be weekly.
+  const weekly = seriesFields({ tz: app.tz, firstDay: true });
+  const panel = previewPanel('create');
+  const weeklyGroup = h('div', { class: 'series-group', hidden: true }, [weekly.el, panel.el]);
+  const mode = h('input', { type: 'hidden', name: 'mode', value: route.query?.get('mode') === 'weekly' ? 'weekly' : 'once' });
+  const isWeekly = () => !existing && mode.value === 'weekly';
+  const preview = livePreview({
+    ask: (signal) => {
+      const rule = weekly.read();
+      return rule === null ? null : askPreview('POST', '/api/series', { ...rule, note: note.value }, signal);
+    },
+    panel,
+    context: () => ({ endDate: /** @type {string | null} */ (weekly.read()?.['endDate'] ?? null) }),
+  });
+  weekly.onChange(() => isWeekly() && preview.schedule());
+  note.addEventListener('input', () => isWeekly() && preview.schedule());
+
   const isOther = () => Number(driver.value) !== me.id;
   const syncLabels = () => {
-    submit.textContent = existing ? S.reserve.saveChanges : isOther() ? S.reserve.submitSuggestion : S.reserve.submit;
-    hint.hidden = existing !== null || !isOther();
+    const weeklyNow = isWeekly();
+    submit.textContent = existing ? S.reserve.saveChanges : weeklyNow ? S.series.form.submit : isOther() ? S.reserve.submitSuggestion : S.reserve.submit;
+    hint.hidden = existing !== null || weeklyNow || !isOther();
+    driverField.row.hidden = weeklyNow;
+    start.row.hidden = weeklyNow;
+    end.row.hidden = weeklyNow;
+    weeklyGroup.hidden = !weeklyNow;
+    modeSwitch?.set(mode.value);
+    if (weeklyNow) void preview.now();
+    else preview.stop();
   };
   driver.addEventListener('change', syncLabels);
+  const modeSwitch = existing
+    ? null
+    : segmented({
+        label: S.reserve.repeatLabel,
+        options: [
+          { value: 'once', label: S.reserve.modeOnce },
+          { value: 'weekly', label: S.reserve.modeWeekly },
+        ],
+        value: mode.value,
+        onChange: (next) => {
+          mode.value = next;
+          // Tell the unsent-input store: it listens for a change of its controls.
+          mode.dispatchEvent(new Event('change'));
+          syncLabels();
+        },
+      });
+
   // A new reservation keeps what was typed when the person leaves (to check the Agenda, say) and comes back.
   // A change to an existing one always shows what the server has.
+  // The rule has its own start and end time; under the same names they would replace the one-off times, so they get a prefix.
+  const weeklyControls = Object.fromEntries(Object.entries(weekly.controls).map(([key, control]) => [`weekly:${key}`, control]));
   const unsent = existing
     ? null
     : persistForm({
         userId: me.id,
         name: 'reservation',
-        controls: { driver, startDate: start.controls.date, startTime: start.controls.time, endDate: end.controls.date, endTime: end.controls.time, note },
+        controls: { mode, driver, startDate: start.controls.date, startTime: start.controls.time, endDate: end.controls.date, endTime: end.controls.time, note, ...weeklyControls },
         onReset: () => syncLabels(),
       });
+  // A link that says "weekly" wins over what was left behind.
+  if (route.query?.get('mode') === 'weekly') mode.value = 'weekly';
   syncLabels();
 
   /** @param {string | null} message */
@@ -61,6 +109,31 @@ export async function render(app, route) {
     formError.textContent = message ?? '';
     formError.hidden = !message;
   };
+
+  /** Save a weekly rule: the series is made and the dates that are free are booked at once. */
+  async function saveWeekly() {
+    const rule = weekly.read(true);
+    if (rule === null) {
+      // On a phone the missing field is far above the button: take the person to it.
+      focusFirstInvalid(form);
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const answer = await post('/api/series', { ...rule, note: note.value });
+      unsent?.clear();
+      const skipped = answer.result.skipped.length;
+      app.toast(`${S.series.form.created(answer.result.booked)}${skipped > 0 ? S.series.form.createdSkipped(skipped) : ''}`);
+      app.navigate('#/series');
+    } catch (err) {
+      const apiErr = /** @type {import('../api.js').ApiError} */ (err);
+      weekly.showErrors(apiErr.fields);
+      showFieldErrors({ note: noteField }, apiErr);
+      showFormError(seriesErrorText(apiErr));
+      focusFirstInvalid(form);
+      submit.disabled = false;
+    }
+  }
 
   const form = h(
     'form',
@@ -70,7 +143,12 @@ export async function render(app, route) {
       onsubmit: async (/** @type {Event} */ e) => {
         e.preventDefault();
         for (const f of [driverField, start, end, noteField]) f.setError(null);
+        weekly.showErrors(null);
         showFormError(null);
+        if (isWeekly()) {
+          await saveWeekly();
+          return;
+        }
         const range = readRange(start, end);
         if (!range) return;
         const body = /** @type {Record<string, unknown>} */ ({ ...range, note: note.value });
@@ -92,8 +170,24 @@ export async function render(app, route) {
         }
       },
     },
-    [unsent ? restoredLine(unsent) : null, driverField.row, hint, start.row, end.row, noteField.row, h('p', { class: 'hint', text: S.reserve.tzNote(app.tz) }), formError, submit],
+    [
+      unsent ? restoredLine(unsent) : null,
+      modeSwitch?.el,
+      driverField.row,
+      hint,
+      start.row,
+      end.row,
+      weeklyGroup,
+      noteField.row,
+      h('p', { class: 'hint', text: S.reserve.tzNote(app.tz) }),
+      formError,
+      submit,
+    ],
   );
 
-  return h('div', { class: 'reserve' }, [h('h2', { text: existing ? S.reserve.editTitle : S.reserve.newTitle }), form]);
+  return h('div', { class: 'reserve' }, [
+    h('h2', { text: existing ? S.reserve.editTitle : S.reserve.newTitle }),
+    existing ? null : h('p', {}, [linkButton({ label: S.reserve.seriesLink, href: '#/series', small: true, icon: 'repeat' })]),
+    form,
+  ]);
 }

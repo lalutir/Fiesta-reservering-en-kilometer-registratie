@@ -20,8 +20,64 @@ import { flushPending } from './undo.js';
  * @property {ReservationCan} can
  * @property {ReservationDrive | null} drive the drive that registers it (or the draft / older drive linked to it)
  * @property {KmState} kmState registered implies drive is not null
+ * @property {ReservationSeries} [series] only on a date of a vaste reservering (a weekly rule)
+ * @property {{ edit: boolean, stop: boolean }} [seriesCan] only with `series`: may this person change or stop the series
  */
 /** @typedef {'registered' | 'draft' | 'missing'} KmState */
+/**
+ * The weekly rule of a vaste reservering as the server sends it.
+ * @typedef {object} SeriesRule
+ * @property {number[]} weekdays 0 is Monday, 6 is Sunday
+ * @property {number} intervalWeeks every this many weeks (1 to 4)
+ * @property {string} startTime HH:MM on the household clock
+ * @property {string} endTime HH:MM; earlier than startTime means the next day
+ * @property {string} firstDate YYYY-MM-DD
+ * @property {string | null} endDate YYYY-MM-DD, null for until further notice
+ * @property {string} note
+ */
+/**
+ * Which series a reservation belongs to.
+ * @typedef {object} ReservationSeries
+ * @property {number} id
+ * @property {string} date the rule date that names this reservation (does not move with it)
+ * @property {boolean} edited this date was changed on its own
+ * @property {SeriesRule} rule
+ */
+/**
+ * A vaste reservering as listed on its own screen.
+ * @typedef {object} Series
+ * @property {number} id
+ * @property {number} userId
+ * @property {string} userName
+ * @property {SeriesRule} rule
+ * @property {boolean} active
+ * @property {number} upcoming reservations that have not started
+ * @property {number} edited of those, the ones that were changed on their own
+ * @property {Array<{ id: number, date: string, start: string, end: string, edited: boolean }>} next
+ * @property {string | null} bookedThrough the local date of the last reservation booked so far
+ * @property {{ edit: boolean, stop: boolean }} can
+ */
+/**
+ * What a series operation did, or in a preview would do.
+ * @typedef {object} SeriesResult
+ * @property {number} booked
+ * @property {number} updated
+ * @property {number} removed
+ * @property {number} detached
+ * @property {Array<{ date: string, id: number, reason: 'edited' | 'conflict' | 'linked', with?: string }>} kept
+ * @property {Array<{ date: string, reason: 'conflict' | 'invalid_time', start?: string, end?: string, with?: string }>} skipped
+ * @property {string | null} first
+ * @property {string | null} last
+ * @property {string | null} bookedThrough
+ */
+/**
+ * The answer of a series write with `preview: true`: always 200, a refusal is data.
+ * @typedef {object} SeriesPreview
+ * @property {true} preview
+ * @property {boolean} ok
+ * @property {SeriesResult} [result]
+ * @property {{ status: number, code: string, fields: Record<string, string> | null, extra: Record<string, any> | null }} [refusal]
+ */
 /**
  * @typedef {object} ReservationDrive
  * @property {number} id
@@ -255,6 +311,7 @@ import { flushPending } from './undo.js';
  * @typedef {object} ApiOptions
  * @property {boolean} [keepalive] let the request finish while the page is closing
  * @property {boolean} [noFlush] do not first send pending deferred deletes (set by the deferred delete itself)
+ * @property {AbortSignal} [signal] cancel the request (a preview that a newer keystroke made out of date)
  */
 
 /**
@@ -324,8 +381,11 @@ export async function api(method, path, body, opts = {}) {
       headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       ...(opts.keepalive ? { keepalive: true } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
     });
   } catch {
+    // A request that was cancelled on purpose is not a network failure: the caller asked for it and ignores it.
+    if (opts.signal?.aborted) throw new ApiError(0, 'aborted', 'aborted');
     // The message is the code: people see S.errors.network, never this text.
     throw new ApiError(0, 'network', 'network');
   }
@@ -345,8 +405,9 @@ export const get = (path) => api('GET', path);
 /**
  * @param {string} path
  * @param {unknown} [body]
+ * @param {ApiOptions} [opts]
  */
-export const post = (path, body = {}) => api('POST', path, body);
+export const post = (path, body = {}, opts) => api('POST', path, body, opts);
 /**
  * @param {string} path
  * @param {unknown} body
