@@ -2021,6 +2021,191 @@ figure.chart {
   }
 }
 
+/* ---- standing reservations (vaste reserveringen) ----------------------------------- */
+
+/* The weekdays as chips, four and three (seven in a row would be 40 px wide at 320 px, under the 44 px target). A chip is a
+   real checkbox laid invisibly over its label, so the keyboard, the screen reader and the unsent-input store all see a checkbox;
+   a chosen day is filled and bold, so it is not only a colour that tells. */
+.weekday-set {
+  min-width: 0;
+  margin: 0 0 var(--s-4);
+  padding: 0;
+  border: 0;
+}
+.weekday-set legend {
+  padding: 0;
+  margin-bottom: var(--s-1);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+/* The choice between one reservation and a weekly rule, on its own line above the form fields. */
+.reserve .segmented {
+  margin-bottom: var(--s-4);
+}
+/* In the change sheet the rule starts right under the sentence that says from which day it counts: leave a line between. */
+.sheet-message + .series-fields {
+  margin-top: var(--s-3);
+}
+.weekday-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-2);
+}
+/* From 480 px every chip is at least 44 px wide in one row (a week strip); below that it stays four and three. */
+@media (min-width: 30em) {
+  .weekday-chips {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
+.weekday-chip {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.weekday-chip input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+  /* A refused save focuses the first day, which scrolls it into view: keep it and its label clear of the sticky top bar. */
+  scroll-margin-top: calc(3.25rem + env(safe-area-inset-top) + var(--s-6));
+}
+.weekday-chip span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  border: 1px solid var(--field-border);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+/* Hover only where there is a real pointer, and pressing wins over hovering (the same order as .btn). */
+@media (hover: hover) {
+  .weekday-chip input:not(:checked):hover + span {
+    background: var(--surface-2);
+  }
+}
+.weekday-chip input:not(:checked):active + span {
+  background: var(--surface-2);
+}
+.weekday-chip input:checked + span {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+.weekday-chip input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.weekday-chip input:checked:focus-visible + span {
+  outline-offset: 3px;
+}
+.series-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-2);
+}
+
+/* What a preview says will happen: a status region under the form, with a rule on the left like a reservation. */
+.series-preview {
+  margin: var(--s-3) 0;
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--ok-text);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+.series-preview.refused {
+  border-left-color: var(--danger);
+}
+.series-preview.waiting {
+  border-left-color: var(--field-border);
+  color: var(--muted);
+}
+.series-preview p {
+  margin: 0 0 var(--s-1);
+}
+.series-preview .through {
+  font-weight: 600;
+}
+.series-preview h4 {
+  margin: var(--s-2) 0 var(--s-1);
+  font-size: var(--fs-sm);
+}
+.series-preview ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+/* The mark of a reservation that comes from a vaste reservering: the repeat icon and words, never the icon alone. */
+.series-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.series-mark .icon {
+  width: 1rem;
+  height: 1rem;
+}
+.cal-cell .cal-repeat {
+  width: 0.8rem;
+  height: 0.8rem;
+  color: var(--muted);
+}
+
+/* The screen of vaste reserveringen and the sheet that asks how far a change reaches. */
+.series-card .rule {
+  margin: 0;
+  font-weight: 600;
+  /* The sentence is the name of the series: a weekday is not split in two ("dins-dag"). */
+  hyphens: manual;
+}
+.series-card .holder,
+.series-card .through,
+.series-card .upcoming,
+.series-card .edited {
+  margin: var(--s-1) 0 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.series-card .actions {
+  margin-top: var(--s-3);
+}
+.scope-options {
+  display: grid;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+}
+.btn.scope-option {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+}
+.scope-option .scope-hint {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--muted);
+}
+.btn.scope-option.danger {
+  border-color: var(--danger);
+}
+.btn.scope-option.danger .scope-label {
+  color: var(--danger);
+}
+
 /* ---- reduced motion and forced colours (one block each, at the end) ---------------- */
 
 @media (prefers-reduced-motion: reduce) {

@@ -125,6 +125,7 @@ export const ALSO_DUTCH: Readonly<Record<string, string>> = {
   menu: SAME,
   week: SAME,
   bank: SAME,
+  order: 'The Dutch word order in the fixed phrase "tot nader order" (until further notice)',
 };
 
 /** Words of a text, lower-cased, without a trailing 's (Dutch writes auto's). */

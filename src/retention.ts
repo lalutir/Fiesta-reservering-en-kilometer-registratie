@@ -5,7 +5,7 @@ import { countRows, getMeta, many, one, run, setMeta, tx, type Db } from './db.t
 import { ok, type Ctx, type Logger, type Router } from './http.ts';
 import { TOTAL_COLUMNS, TOTAL_FIELDS, computeMonths, deriveBaseline, planFreeze, type MonthRows, type Months, type Totals } from './stats.ts';
 import { windowBounds, windowStartDate } from './validate.ts';
-import { addMonthKey, monthKeyOf } from '../shared/time.js';
+import { addMonthKey, localDateKey, monthKeyOf } from '../shared/time.js';
 
 export interface PurgeResult {
   cutoff: string;
@@ -20,6 +20,10 @@ export interface PurgeResult {
   odometerExplained: number;
   /** Damage reports that were repaired before the first day of the window. An open report is never counted here: it is never purged. */
   damageReports: number;
+  /** Skip records of standing reservations (a cancelled or left-out date) older than the first day of the window. */
+  seriesSkips: number;
+  /** Standing reservations that are over and that no reservation and no skip record refers to any more. One without an end date is never purged. */
+  reservationSeries: number;
   sessions: number;
   /** Months whose monthly totals were stored (frozen) by this run, before the rows behind them were deleted. */
   statsFrozen: number;
@@ -65,6 +69,20 @@ export function purge(db: Db, now: Date, tz: string, log: Logger, months = 6, st
     const odometerExplained = run(db, 'DELETE FROM odometer_explained WHERE prev_at < ?', cutoff).changes;
     // Only repaired reports, and by the day they were repaired: the status filter is what keeps an open one safe.
     const damageReports = run(db, "DELETE FROM damage_reports WHERE status = 'repaired' AND repaired_on < ?", windowStartDate(now, tz, months)).changes;
+    // Standing reservations (series.ts). The occurrences went with the reservations above, by their end like any reservation. A
+    // skip record (a cancelled or left-out date) is kept while its date can still be asked for: the top-up only looks forward, so
+    // once the date is before the first day of the window nothing will ever book it again. Then a series that is over (it has an
+    // end date before today) and that nothing refers to any more goes. One without an end date is never purged, and neither is
+    // one with an occurrence or a skip record left. None of this changes a monthly number, so it is not in `anyDeleted`.
+    const windowStart = windowStartDate(now, tz, months);
+    const seriesSkips = run(db, 'DELETE FROM reservation_series_skips WHERE series_date < ?', windowStart).changes;
+    const reservationSeries = run(
+      db,
+      `DELETE FROM reservation_series WHERE end_date IS NOT NULL AND end_date < ?
+         AND NOT EXISTS (SELECT 1 FROM reservations r WHERE r.series_id = reservation_series.id)
+         AND NOT EXISTS (SELECT 1 FROM reservation_series_skips k WHERE k.series_id = reservation_series.id)`,
+      localDateKey(now, tz),
+    ).changes;
     const sessions = run(db, 'DELETE FROM sessions WHERE expires_at < ?', nowIso).changes;
     // Any delete can change a month, also one that lost no row of its own (a fill-up whose earlier fill-up went
     // has a shorter period; an explanation that went re-opens a gap). So compare, do not assume. Sessions are in no number.
@@ -80,6 +98,8 @@ export function purge(db: Db, now: Date, tz: string, log: Logger, months = 6, st
       tickets,
       odometerExplained,
       damageReports,
+      seriesSkips,
+      reservationSeries,
       sessions,
       statsFrozen: stats.frozen,
       statsDropped: stats.dropped,
@@ -231,6 +251,8 @@ export function retentionStatus(ctx: Ctx): Record<string, unknown> {
       tickets: countRows(db, 'tickets'),
       odometerExplained: countRows(db, 'odometer_explained'),
       damageReports: countRows(db, 'damage_reports'),
+      reservationSeries: countRows(db, 'reservation_series'),
+      seriesSkips: countRows(db, 'reservation_series_skips'),
       // Stored months only: a marker row (a live month the purge changed) is not a stored total.
       statsMonths: one<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM stats_months WHERE frozen = 1')?.n ?? 0,
       sessions: countRows(db, 'sessions'),

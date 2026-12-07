@@ -19,6 +19,20 @@ plus an admin page for the person who manages it.
   approves or declines it (only they can). You can withdraw your own suggestion. Pending
   suggestions do not block the car, and unanswered ones lapse when their start time passes.
   Approving checks for overlap again.
+- **Standing reservations (vaste reserveringen).** For something that repeats, a member makes a weekly rule for
+  themselves on *Boeken* (*Wekelijks*): one or more weekdays, every 1 to 4 weeks, a start and an end time on the
+  household's clock (an end before the start means the next day, under 24 hours), a first date, an end date or none, and
+  a note. The app turns the rule into ordinary confirmed reservations inside the six-month window and books more by
+  itself as the window moves (when the series is made, at every start-up and every 30 minutes). A date that is already
+  taken is skipped and recorded, and so is a date whose local time does not exist (the hour that is skipped in spring);
+  cancelling one date skips it for good; changing one date marks it *aangepast* and keeps it in the series. A live
+  preview shows what will be booked and which days are skipped, and the same kind of preview guards **Deze en alle
+  volgende** (change the rule from a date on) and **Serie stoppen**; both only touch the future. A series is for
+  yourself only, at most 3 active ones per person, and a new rule may not overlap another active series within the next
+  12 months. Only the holder or an admin changes or stops a series, and when an admin does, the holder gets one push.
+  The *Vaste reserveringen* screen (a link on *Boeken*) lists them, an admin sees everybody's, and every
+  date shows a repeat mark in the Agenda. See *Standing reservations (schema v9)* in
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 18.
 - **Drive log with kilometres.** A separate record of who *actually* drove and when. Every
   finished drive needs both odometer readings, and the kilometres count for the person who
   drove. A reservation card has a **Register km** button (from 30 minutes before it starts) that
@@ -138,7 +152,10 @@ plus an admin page for the person who manages it.
   `STATS_RETENTION_MONTHS` months (default 24, the current month included): they are numbers only
   (kilometres, euros, counts), stored by the daily purge just before it deletes the records they
   come from, in the same transaction, and a month that is stored never changes again. Nothing else
-  of a record, no time, note or name, outlives the window.
+  of a record, no time, note or name, outlives the window. The dates of a standing reservation are ordinary
+  reservations and go like any other; the *rule* of an open-ended series stays as long as the series runs (the app
+  books new dates from it), a series that has ended goes once no reservation refers to it any more, and its skip
+  records go with the window.
 - **Admin page** at `/admin/` (admins only): manage users (create, deactivate, reset password,
   roles), see and correct all reservations and drives, and check the purge and backup status.
 - Times are stored in UTC and shown in the household time zone (default `Europe/Amsterdam`).
@@ -248,6 +265,18 @@ plus an admin page for the person who manages it.
   they start again after a restart. No GitHub text and no token reaches an answer or a log line, and a failure never
   answers 401 (the app would take it for a signed-out session). A private repository is `GITHUB_REPO` plus a token
   and nothing else; the notice before sending is worded so that it stays true.
+- **A standing reservation is a rule plus ordinary reservations.** `src/series-rule.ts` is the pure maths (which
+  dates a rule lands on, the wall-clock to UTC resolution, the clash intervals and the guard rails in one constant,
+  `SERIES_LIMITS`); `src/series.ts` is the SQL and the routes. The booked dates are plain `reservations` rows with
+  `(series_id, series_date)` as their identity, so the overlap rule, the kilometre registration, reminders, tickets, fuel,
+  statistics and the calendar feed need no special case. The identity is the rule date, not the start time, so a date
+  that was moved to another day keeps its place and its original day is never booked again. A top-up is derived, not
+  remembered: it books every date that is after now and not after the window's edge, and skips what is already there,
+  skipped or in the past; it is one transaction per series and safe to run twice or from two connections. **A preview is
+  the real write path in the outermost transaction, rolled back** by a private sentinel at the end, so the preview and
+  the real call cannot disagree; the log line and the push come after the commit and never on a preview, and every
+  refusal of a preview is an answer of 200 with the reason as data. There is one mutable rule row per series: it is the
+  rule as it is now, not a history.
 - **Upgrades keep a copy.** Before the first migration that changes an existing database the app
   writes `backups/pre-migrate-v<old>.db`.
 - The Inbox tab and its badge show suggestions waiting for your answer; the Drives tab and its
@@ -316,13 +345,16 @@ src/        server (TypeScript, run directly by Node in dev, compiled to dist/ f
   calendar-texts.ts  the words of the calendar feed (in Dutch)
   feedback.ts the feedback routes, limits and duplicate guard       github.ts   the only code that calls GitHub
   feedback-text.ts  the pure text rules and the issue body writer
-  db.ts       the only file that touches node:sqlite (schema v8, migrations)
+  series.ts   standing reservations: routes, top-up, preview     series-rule.ts  the pure rule maths and SERIES_LIMITS
+  db.ts       the only file that touches node:sqlite (schema v9, migrations)
 shared/     time.js: time zone, DST, calendar-month and calendar-date maths, and the Dutch date display;
             format.js: euro, litres, price per litre and kilometres as integers written the Dutch way.
             Both are used by the server and the browser
 public/     the PWA (vanilla JavaScript modules, no build step; calendar.js is the pure date maths of the Agenda
             views, kmcheck.js the Kilometre check: prefill, warnings, the findings list; views/car.js the Car tab;
             views/stats.js the Statistics screen: inline-SVG bar charts and their tables;
+            views/series.js the Vaste reserveringen screen and its change, stop and scope sheets; seriesform.js the
+            weekly rule fields and the live preview, shared by Boeken and that screen;
             views/integrations.js the access token and calendar link cards of the Account page;
             nav.js the five places of the bar and the rail; ui.js and icons.js the shared components and the one
             icon set; theme.js, drafts.js, undo.js and storage.js the theme choice, unsent form input and
@@ -578,6 +610,18 @@ backups, updates and a monthly cost estimate (about $4-6).
   per-person figure. The screen lays out up to 24 bars on a phone, so a long period writes a number on the latest
   and the highest bar only (the table has the rest). Trips follow the driver and kilometres follow the owner, as on
   the Drives tab. Nothing was tried on a real phone or with a screen reader.
+- **Standing reservations.** There is one rule row per series and it is the rule as it is now: after *Deze en alle
+  volgende* the series reads with the new times for earlier dates too, although those dates keep what was booked.
+  A date that was skipped (taken, cancelled, or a time that does not exist) is never tried again, and a cancelled date
+  does not come back; to get it, book it as a one-off reservation. Only weekly rules: no daily, monthly or yearly
+  repetition, no series for somebody else (an admin can stop or change one, not make one) and no repeating event in the
+  calendar feed (each date is its own event). A person who is **deactivated** loses their series from that day (the
+  future dates are cancelled, also individually changed ones unless a drive is linked, history stays) and
+  reactivating them does not bring it back. Seven weekday chips fit at 320 px in two rows (4 and 3) at the full 44 px
+  target. The preview takes a write lock for a moment (it is a rolled-back write), which is fine for a household. The
+  repeat icon was drawn from memory, not copied from the Lucide source (see [docs/third-party.md](docs/third-party.md)).
+  Nothing was tried on a real phone, with a screen reader, with real push delivery of the two new notifications, or in
+  WebKit or Firefox.
 - **Tokens and the calendar feed.** Read only: no scopes, no expiry, no CORS (callers are servers, not
   browsers) and no global off switch (revoke the tokens in the admin Users tab, and each person turns their
   link off). The limits (60 requests a minute per token, 30 failed attempts per address in 15 minutes, one

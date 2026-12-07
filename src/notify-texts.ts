@@ -16,7 +16,7 @@
 //     "€ 12,50" by shared/format.js, the same as on screen.
 //   * No possessive 's: Dutch says "de tankbeurt van Ben".
 import { formatEuro as eur, formatKm } from '../shared/format.js';
-import { formatLocal } from '../shared/time.js';
+import { formatDateKey, formatLocal } from '../shared/time.js';
 
 export interface Text {
   title: string;
@@ -275,4 +275,25 @@ export function damageReported(p: { actor: string; location: string; description
   const where = LOCATION_LABEL[p.location] ?? 'Overig';
   const what = clip(p.description.replace(/\s+/g, ' ').trim(), MAX_DESCRIPTION);
   return { title: `${short(p.actor)} meldde schade aan de auto`, body: `${where}: ${what} Je vindt de schademelding bij Auto.` };
+}
+
+// ------------------------------------------------------------------ standing reservations
+
+/** An admin changed or stopped somebody's standing reservation: the holder is told once, not once per date. */
+export function seriesChangedByOther(p: { actor: string; change: 'edited' | 'stopped'; from: string }): Text {
+  const date = formatDateKey(p.from, 'date');
+  return p.change === 'stopped'
+    ? { title: `${short(p.actor)} stopte je vaste reservering`, body: `Vanaf ${date} worden er geen reserveringen meer gemaakt en zijn de toekomstige dagen geannuleerd. Je vindt het bij Vaste reserveringen.` }
+    : { title: `${short(p.actor)} wijzigde je vaste reservering`, body: `De wijziging geldt vanaf ${date}. Bekijk de nieuwe dagen en tijden bij Vaste reserveringen.` };
+}
+
+/** The app booked more dates of a standing reservation and some were taken already: who is told is the holder, once per run. */
+export function seriesConflicts(p: { dates: string[] }): Text {
+  const shown = p.dates.slice(0, 3).map((d) => formatDateKey(d, 'date'));
+  const rest = p.dates.length - shown.length;
+  const list = rest > 0 ? `${shown.join(', ')} en nog ${rest}` : shown.join(', ');
+  return {
+    title: p.dates.length === 1 ? 'Een dag van je vaste reservering is bezet' : `${p.dates.length} dagen van je vaste reservering zijn bezet`,
+    body: `Er stond al een andere reservering op ${list}. Die dag is overgeslagen. Je vindt de rest bij Vaste reserveringen.`,
+  };
 }

@@ -16,6 +16,7 @@ import {
   kmOwnerControl,
   kmOwnerLabel,
   linkNoteToOwner,
+  localDateKey,
   localInputToUtc,
   numberInput,
   readDriveTimes,
@@ -31,6 +32,8 @@ import { S, errorText } from '../strings.js';
 import { initTheme, themeControl } from '../theme.js';
 import { banner, button as uiButton, confirmSheet, emptyState, errorState, linkButton, sheet } from '../ui.js';
 import { installUndoFlush } from '../undo.js';
+import { openStopSheet } from '../views/series.js';
+import { icon } from '../icons.js';
 // An empty header text in a table stands for the actions column; a long table gets sortable headers and a filter.
 import { dataTable as table, withSort } from './table.js';
 
@@ -298,6 +301,26 @@ async function reveal(who, password) {
 
 const resFilter = { status: '', userId: '', from: '', to: '' };
 
+/** What the stop sheet needs from this page: the zone (read when asked, it is set after sign-in), a toast and a redraw. */
+const seriesHost = {
+  get tz() {
+    return tz;
+  },
+  toast: (/** @type {string} */ message, /** @type {boolean | undefined} */ isError) => toast(message, isError),
+  refresh: () => showTab(activeTab),
+};
+
+/**
+ * "Serie stoppen" for a date of a vaste reservering: from that date on, or from today when it is already behind us.
+ * @param {import('../api.js').Reservation} r
+ */
+function stopSeriesButton(r) {
+  const s = r.series;
+  if (!s || !r.seriesCan?.stop) return null;
+  const today = localDateKey(new Date(), tz);
+  return button(S.admin.reservations.stopSeries, () => openStopSheet(seriesHost, { id: s.id, rule: s.rule }, s.date < today ? today : s.date), 'danger');
+}
+
 async function renderReservations() {
   const { users } = /** @type {{ users: import('../api.js').User[] }} */ (await get('/api/admin/users'));
   const query = new URLSearchParams();
@@ -337,7 +360,8 @@ async function renderReservations() {
 
   const rows = items.map((r) => [
     r.id,
-    r.userName,
+    // A date of a vaste reservering says so, with the icon and the word (the table has no column to spare).
+    r.series ? h('span', {}, [r.userName, ' ', h('span', { class: 'series-mark', title: S.admin.reservations.standingLabel }, [icon('repeat'), h('span', { text: r.series.edited ? `${S.admin.reservations.standing}, ${S.agenda.standingEditedShort}` : S.admin.reservations.standing })])]) : r.userName,
     r.suggestion ? r.createdByName : '–',
     h('span', { class: `badge-status ${r.status}`, text: S.status[r.status] }),
     withSort(fmtRange(r.start, r.end, tz), r.start),
@@ -345,9 +369,10 @@ async function renderReservations() {
     text(r.note),
     h('div', { class: 'actions' }, [
       r.can.edit ? button(S.edit, () => openReservationEditor(r)) : null,
+      stopSeriesButton(r),
       r.can.cancel
         ? button(S.admin.reservations.cancelReservation, async () => {
-            if (!(await confirmSheet(S.admin.reservations.confirmCancel, { confirmLabel: S.admin.reservations.cancelReservation }))) return;
+            if (!(await confirmSheet(r.series ? S.agenda.confirmCancelStanding : S.admin.reservations.confirmCancel, { confirmLabel: S.admin.reservations.cancelReservation }))) return;
             void perform(() => del(`/api/reservations/${r.id}`), S.admin.reservations.cancelled);
           }, 'danger')
         : null,
@@ -694,13 +719,13 @@ async function renderRetention() {
         h('dd', { text: formatLocal(s.cutoff, tz) }),
         h('dt', { text: r.lastPurge }),
         // A purge result from before the monthly totals has no statsFrozen and statsDropped: those stay undefined and add no clause.
-        h('dd', { text: s.lastPurgeAt ? `${formatLocal(s.lastPurgeAt, tz)}: ${last ? r.lastPurgeCounts(last.reservations, last.usage, last.sessions, last.fuel ?? 0, last.fuelRequests ?? 0, last.tickets ?? 0, last.odometerExplained ?? 0, last.damageReports ?? 0, last.statsFrozen, last.statsDropped) : ''}` : r.never }),
+        h('dd', { text: s.lastPurgeAt ? `${formatLocal(s.lastPurgeAt, tz)}: ${last ? r.lastPurgeCounts(last.reservations, last.usage, last.sessions, last.fuel ?? 0, last.fuelRequests ?? 0, last.tickets ?? 0, last.odometerExplained ?? 0, last.damageReports ?? 0, last.statsFrozen, last.statsDropped, last.seriesSkips ?? 0, last.reservationSeries ?? 0) : ''}` : r.never }),
         h('dt', { text: r.lastMaintenance }),
         h('dd', { text: text(s.lastMaintenanceDay) }),
         h('dt', { text: r.lastBackup }),
         h('dd', { text: s.lastBackupAt ? `${s.lastBackupFile} (${formatLocal(s.lastBackupAt, tz)})` : r.never }),
         h('dt', { text: r.counts }),
-        h('dd', { text: r.countsText(s.counts.reservations, s.counts.usage, s.counts.fuel ?? 0, s.counts.fuelRequests ?? 0, s.counts.tickets ?? 0, s.counts.odometerExplained ?? 0, s.counts.damageReports ?? 0, s.counts.statsMonths) }),
+        h('dd', { text: r.countsText(s.counts.reservations, s.counts.usage, s.counts.fuel ?? 0, s.counts.fuelRequests ?? 0, s.counts.tickets ?? 0, s.counts.odometerExplained ?? 0, s.counts.damageReports ?? 0, s.counts.statsMonths, s.counts.reservationSeries, s.counts.seriesSkips) }),
         h('dt', { text: r.oldest }),
         h('dd', { text: oldest ? formatLocal(oldest, tz) : '–' }),
         h('dt', { text: r.oldestRepaired }),
@@ -716,7 +741,7 @@ async function renderRetention() {
           if (!(await confirmSheet(r.confirmRun, { confirmLabel: r.runNow }))) return;
           void perform(async () => {
             const res = await post('/api/admin/retention/run', {});
-            toast(r.done(res.result.reservations, res.result.usage, res.result.fuel ?? 0, res.result.tickets ?? 0, res.result.odometerExplained ?? 0, res.result.damageReports ?? 0));
+            toast(r.done(res.result.reservations, res.result.usage, res.result.fuel ?? 0, res.result.tickets ?? 0, res.result.odometerExplained ?? 0, res.result.damageReports ?? 0, res.result.seriesSkips ?? 0, res.result.reservationSeries ?? 0));
           });
         }, 'danger'),
       ]),

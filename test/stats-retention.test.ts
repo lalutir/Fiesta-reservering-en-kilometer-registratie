@@ -442,9 +442,10 @@ test('first deploy on an old database: months that were already partly purged ar
   let opened: Db | undefined;
   try {
     const file = buildV6(dir, '2025-01-10T08:00:00.000Z');
-    // The statistics era stops at the seventh migration: the app has moved on (v8), this test is about the v6 to v7 step.
-    const db = (opened = openDb(file, MIGRATIONS.slice(0, 7))); // the upgrade to v7 (and its pre-migrate-v6 copy)
-    assert.equal(schemaVersion(db), 7);
+    // This test is about the v6 to v7 step, but the purge it runs reads every table of the current schema (the standing
+    // reservations of v9 too), so the file is taken all the way up; the copy it writes is still the one of the v6 file it found.
+    const db = (opened = openDb(file)); // the upgrade (and its pre-migrate-v6 copy)
+    assert.equal(schemaVersion(db), MIGRATIONS.length);
     assert.ok(fs.existsSync(path.join(dir, 'backups', 'pre-migrate-v6.db')));
     const now = new Date(NOW);
     const logs: Array<Record<string, unknown>> = [];

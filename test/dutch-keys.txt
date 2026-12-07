@@ -811,3 +811,99 @@ errors.feedback_unavailable
 errors.feedback_hour_limit
 errors.feedback_day_limit
 fieldErrors.has_reference
+agenda.standing
+agenda.standingEdited
+agenda.standingEditedShort
+agenda.confirmCancelStanding
+reserve.repeatLabel
+reserve.modeOnce
+reserve.modeWeekly
+reserve.seriesLink
+series.title
+series.intro
+series.none
+series.noneAdmin
+series.create
+series.howMany (function 2)
+series.holder (function 1)
+series.weekdayNames (array 7)
+series.and
+series.every (function 2)
+series.times (function 3)
+series.period (function 2)
+series.sentence (function 3)
+series.bookedThrough (function 1)
+series.nothingBooked
+series.nextDates (function 1)
+series.editedCount (function 1)
+series.edit
+series.stop
+series.form.days
+series.form.interval
+series.form.intervalOption (function 1)
+series.form.start
+series.form.end
+series.form.timeHint
+series.form.firstDate
+series.form.openEnded
+series.form.lastDate
+series.form.submit
+series.form.created (function 1)
+series.form.createdSkipped (function 1)
+series.preview.title
+series.preview.pickDays
+series.preview.loading
+series.preview.failed
+series.preview.through (function 1)
+series.preview.throughEnd (function 1)
+series.preview.booked (function 1)
+series.preview.updated (function 1)
+series.preview.removed (function 1)
+series.preview.detached (function 1)
+series.preview.nothing
+series.preview.range (function 2)
+series.preview.more (function 1)
+series.preview.skippedTitle (function 1)
+series.preview.keptTitle
+series.preview.line (function 2)
+series.preview.whyConflict (function 1)
+series.preview.whyInvalid
+series.preview.whyEdited
+series.preview.whyLinked
+series.preview.whyKeptConflict (function 1)
+series.preview.clash (function 3)
+series.preview.limit (function 1)
+series.editSheet.title
+series.editSheet.from (function 1)
+series.editSheet.overwrite
+series.editSheet.overwriteHint
+series.editSheet.save
+series.editSheet.saved
+series.stopSheet.title
+series.stopSheet.from (function 1)
+series.stopSheet.cancelEdited
+series.stopSheet.cancelEditedHint
+series.stopSheet.confirm
+series.stopSheet.stopped
+series.scope.title
+series.scope.editIntro (function 1)
+series.scope.cancelIntro (function 1)
+series.scope.only
+series.scope.onlyEditHint
+series.scope.onlyCancelHint
+series.scope.following
+series.scope.followingHint
+series.scope.stopHere
+series.scope.stopHereHint
+admin.reservations.standing
+admin.reservations.standingLabel
+admin.reservations.stopSeries
+errors.series_clash
+errors.series_limit
+errors.series_ended
+fieldErrors.only_self
+fieldErrors.must_differ_from_start
+fieldErrors.before_first
+fieldErrors.self_overlap
+fieldErrors.in_past
+fieldErrors.empty_series

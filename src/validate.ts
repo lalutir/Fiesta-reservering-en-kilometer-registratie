@@ -151,6 +151,46 @@ export class Fields {
     return raw as string;
   }
 
+  /**
+   * A wall-clock time of day, strictly 'HH:MM' (00:00 to 23:59, two digits each, no seconds, no zone). It is read in
+   * the household zone by whoever uses it. Anything else is 'invalid_time'.
+   */
+  timeOfDay(key: string, opts: { optional?: boolean } = {}): string | undefined {
+    const raw = this.take(key, opts.optional);
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
+      this.fail(key, 'invalid_time');
+      return undefined;
+    }
+    return raw;
+  }
+
+  /**
+   * A choice of weekdays: a non-empty array of distinct integers 0 to 6, Monday first (0 = Monday ... 6 = Sunday).
+   * Returned sorted. Absent or an empty array is 'required'; anything else that is not such an array is 'invalid_value'.
+   */
+  weekdays(key: string, opts: { optional?: boolean } = {}): number[] | undefined {
+    const raw = this.take(key, opts.optional);
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw)) {
+      this.fail(key, 'invalid_value');
+      return undefined;
+    }
+    if (raw.length === 0) {
+      this.fail(key, 'required');
+      return undefined;
+    }
+    const days: number[] = [];
+    for (const d of raw as unknown[]) {
+      if (typeof d !== 'number' || !Number.isInteger(d) || d < 0 || d > 6 || days.includes(d)) {
+        this.fail(key, 'invalid_value');
+        return undefined;
+      }
+      days.push(d);
+    }
+    return days.sort((a, b) => a - b);
+  }
+
   bool(key: string, opts: { optional?: boolean } = {}): boolean | undefined {
     const raw = this.take(key, opts.optional);
     if (raw === undefined) return undefined;

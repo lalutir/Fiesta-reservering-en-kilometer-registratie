@@ -251,6 +251,10 @@ export interface ReservationSeed {
   start: string;
   end: string;
   note?: string;
+  /** An occurrence of a standing reservation: the series and the rule date that names it (both or neither). */
+  seriesId?: number | null;
+  seriesDate?: string | null;
+  seriesEdited?: boolean;
 }
 
 /** Insert a reservation row directly, bypassing the API rules (for fixtures). */
@@ -258,13 +262,50 @@ export function insertReservation(t: TestApp, seed: ReservationSeed): number {
   const now = t.clock.now().toISOString();
   return run(
     t.db,
-    `INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, series_id, series_date, series_edited, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     seed.userId,
     seed.createdBy ?? seed.userId,
     seed.status ?? 'confirmed',
     seed.start,
     seed.end,
+    seed.note ?? '',
+    seed.seriesId ?? null,
+    seed.seriesDate ?? null,
+    seed.seriesEdited ? 1 : 0,
+    now,
+    now,
+  ).lastInsertRowid;
+}
+
+export interface SeriesSeed {
+  userId: number;
+  /** Weekday bit mask (bit 0 = Monday); default Monday. */
+  weekdays?: number;
+  intervalWeeks?: number;
+  startTime?: string;
+  endTime?: string;
+  firstDate: string;
+  anchorDate?: string;
+  endDate?: string | null;
+  note?: string;
+}
+
+/** Insert a series row directly, bypassing the API rules (for fixtures). Returns its id. */
+export function insertSeries(t: TestApp, seed: SeriesSeed): number {
+  const now = t.clock.now().toISOString();
+  return run(
+    t.db,
+    `INSERT INTO reservation_series (user_id, weekdays, interval_weeks, start_time, end_time, first_date, anchor_date, end_date, note, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    seed.userId,
+    seed.weekdays ?? 1,
+    seed.intervalWeeks ?? 1,
+    seed.startTime ?? '10:00',
+    seed.endTime ?? '12:00',
+    seed.firstDate,
+    seed.anchorDate ?? seed.firstDate,
+    seed.endDate ?? null,
     seed.note ?? '',
     now,
     now,

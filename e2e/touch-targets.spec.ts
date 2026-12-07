@@ -19,6 +19,8 @@ const SCREENS: ReadonlyArray<{ name: string; hash: string; title: RegExp }> = [
   { name: 'Agenda, list', hash: '#/', title: /^Agenda/ },
   { name: 'Agenda, month', hash: '#/?view=month', title: /^Agenda/ },
   { name: 'Boeken', hash: '#/reserve', title: /^Boeken/ },
+  { name: 'Boeken, Wekelijks (the weekday chips and the preview)', hash: '#/reserve?mode=weekly', title: /^Boeken/ },
+  { name: 'Vaste reserveringen', hash: '#/series', title: /^Vaste reserveringen/ },
   { name: 'Ritten (the drive form and the kilometre check)', hash: '#/usage', title: /^Ritten/ },
   { name: 'Brandstof en kosten', hash: '#/fuel', title: /^Brandstof en kosten/ },
   { name: 'Verkeersboetes', hash: '#/tickets', title: /^Verkeersboetes/ },
@@ -235,4 +237,69 @@ test('the Feedback screen keeps 44 px targets, cuts no text and sticks out nowhe
     expectFits(await measure(page), 'Feedback in the dark with errors');
     await expectNoHorizontalScroll(page, 'Feedback in the dark with errors');
   });
+});
+
+test('a standing reservation keeps 44 px targets: its card, the change and stop sheets, and the question on an Agenda card', async ({ page }) => {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam' }).format(new Date());
+  const [year = 0, month = 1, day = 1] = today.split('-').map(Number);
+  // Noon UTC, so the date and its weekday cannot slip over a day boundary. Two weeks out and early in the morning: far from the
+  // slots the other specs use (and the series is stopped again at the end, the database is shared).
+  const at = (days: number): Date => new Date(Date.UTC(year, month - 1, day + days, 12));
+  const first = at(16);
+  await signInAsAdmin(page);
+  const made = await page.request.post('/api/series', {
+    data: { weekdays: [(first.getUTCDay() + 6) % 7], intervalWeeks: 1, startTime: '07:00', endTime: '08:00', firstDate: first.toISOString().slice(0, 10), endDate: at(30).toISOString().slice(0, 10), note: '' },
+  });
+  expect(made.status(), 'the series for this test').toBe(201);
+  const { series } = (await made.json()) as { series: { id: number } };
+
+  try {
+    await test.step('the card on the Vaste reserveringen screen', async () => {
+      await openScreen(page, '#/series', /^Vaste reserveringen/);
+      await expect(page.getByRole('button', { name: 'Serie stoppen', exact: true })).toBeVisible();
+      expectFits(await measure(page), 'a standing reservation card');
+      await expectNoHorizontalScroll(page, 'a standing reservation card');
+    });
+
+    await test.step('the sheet that changes the rule, with its weekday chips and its preview', async () => {
+      await page.getByRole('button', { name: 'Wijzigen', exact: true }).click();
+      const sheet = page.getByRole('dialog', { name: 'Vaste reservering wijzigen' });
+      await expect(sheet).toBeVisible();
+      await expect(sheet.getByText('Even controleren.')).toHaveCount(0);
+      // The preview has been answered, so closing the sheet aborts nothing (an aborted request counts as a failed one).
+      await page.waitForLoadState('networkidle');
+      expectFits(await measure(page), 'the change sheet');
+      await expectNoHorizontalScroll(page, 'the change sheet');
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeHidden();
+    });
+
+    await test.step('the sheet that stops it', async () => {
+      await page.getByRole('button', { name: 'Serie stoppen', exact: true }).click();
+      const sheet = page.getByRole('dialog', { name: 'Serie stoppen' });
+      await expect(sheet).toBeVisible();
+      await expect(sheet.getByText('Even controleren.')).toHaveCount(0);
+      await page.waitForLoadState('networkidle');
+      expectFits(await measure(page), 'the stop sheet');
+      await expectNoHorizontalScroll(page, 'the stop sheet');
+      await page.keyboard.press('Escape');
+      await expect(sheet).toBeHidden();
+    });
+
+    await test.step('the question on a card of the Agenda, and the month with its mark', async () => {
+      await openScreen(page, `#/?view=day&date=${first.toISOString().slice(0, 10)}`, /^Agenda/);
+      await page.getByRole('button', { name: /^Wijzigen/ }).click();
+      const question = page.getByRole('dialog', { name: 'Dit is een vaste reservering' });
+      await expect(question).toBeVisible();
+      expectFits(await measure(page), 'the scope question');
+      await expectNoHorizontalScroll(page, 'the scope question');
+      await page.keyboard.press('Escape');
+      await expect(question).toBeHidden();
+      await openScreen(page, `#/?view=month&date=${first.toISOString().slice(0, 10)}`, /^Agenda/);
+      expectFits(await measure(page), 'the month view with a standing reservation');
+      await expectNoHorizontalScroll(page, 'the month view with a standing reservation');
+    });
+  } finally {
+    await page.request.post(`/api/series/${series.id}/stop`, { data: {} });
+  }
 });

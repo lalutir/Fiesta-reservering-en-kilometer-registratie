@@ -35,8 +35,9 @@ function subsection(): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-test('SCHEMA_VERSION is the 8 that the subsection, the backup copy and the cache name below are written for', () => {
-  assert.equal(SCHEMA_VERSION, 8, 'a later migration must write its own subsection: move these checks with it');
+test('the schema is at v8 or later, so the v8 subsection and its backup copy below still describe a step the app has made', () => {
+  assert.ok(SCHEMA_VERSION >= 8, 'the subsection below is about the step to v8');
+  // A later migration writes its own subsection (the v9 one is checked in test/series.test.ts); this one keeps being true.
 });
 
 test('the guide has the v8 upgrade in section 18: the copy written first, the way back, the new cache name, and the section numbers it points at', () => {
@@ -57,9 +58,11 @@ test('the guide has the v8 upgrade in section 18: the copy written first, the wa
     '(`car-static-v11`)',
   ]) assert.ok(text.includes(needle), `the subsection says "${needle}"`);
 
-  // The cache name it quotes is the one the service worker has, and the file it names is the one the migration writes.
-  const cache = /const CACHE = '([^']+)';/.exec(read('public/sw.js'))?.[1];
-  assert.equal(cache, 'car-static-v11', 'the service worker has the cache name the guide promises');
+  // The cache name it quotes is the one that release introduced; the service worker has moved on since (a later change
+  // bumps it), so it may only be the same or a newer one, and the file it names is the one the migration writes.
+  const cache = /const CACHE = '([^']+)';/.exec(read('public/sw.js'))?.[1] ?? '';
+  assert.match(cache, /^car-static-v\d+$/, 'the service worker has a versioned cache name');
+  assert.ok(Number(cache.slice('car-static-v'.length)) >= 11, 'and it is the one the v8 guide promised or a newer one');
   assert.ok(read('src/db.ts').includes('pre-migrate-v'), 'the copy has the pre-migrate-v<from> name');
 
   // "(section N)" in the subsection points at a heading that exists.

@@ -16,6 +16,7 @@ import {
   insertDraft,
   insertFuel,
   insertReservation,
+  insertSeries,
   insertUsage,
   type Client,
   type Household,
@@ -88,6 +89,26 @@ test('reservations: a token sees exactly what the app shows its owner, minus the
     assert.equal(bad.body.error.fields.status, 'invalid_value');
     const ranged = await anon.get(`/api/v1/reservations?from=${encodeURIComponent(iso(h, 3 * HOUR))}&to=${encodeURIComponent(iso(h, 5 * HOUR))}`, bearer(carla));
     assert.deepEqual(ids(ranged), [confirmed], 'from and to are the app\'s');
+  });
+});
+
+test('reservations: an occurrence of a standing reservation shows its series (id, rule date, rule) to a token, and never the series buttons', async () => {
+  await withHousehold(async (h) => {
+    const series = insertSeries(h.t, { userId: h.ben.id, weekdays: 1 << 3, firstDate: '2026-06-18', startTime: '09:00', endTime: '11:00', note: 'gym' });
+    const occurrence = insertReservation(h.t, { userId: h.ben.id, start: iso(h, 2 * HOUR), end: iso(h, 4 * HOUR), seriesId: series, seriesDate: '2026-06-18', seriesEdited: true });
+    const oneOff = insertReservation(h.t, { userId: h.ben.id, start: iso(h, DAY), end: iso(h, DAY + HOUR) });
+    const token = await tokenOf(h.anna);
+    const viaApp = await h.anna.get('/api/reservations');
+    const viaToken = await h.t.client().get('/api/v1/reservations', bearer(token));
+    const app = viaApp.body.items.find((i: { id: number }) => i.id === occurrence);
+    const tok = viaToken.body.items.find((i: { id: number }) => i.id === occurrence);
+    assert.deepEqual(Object.keys(app.seriesCan ?? {}).sort(), ['edit', 'stop'], 'the app shows its buttons for the series');
+    assert.equal(app.seriesCan.edit, false, 'Anna is not the holder');
+    assert.ok(!('seriesCan' in tok) && !('can' in tok), 'the token API shows neither');
+    assert.deepEqual(tok.series, app.series, 'but the series info is the same');
+    assert.deepEqual(tok.series, { id: series, date: '2026-06-18', edited: true, rule: { weekdays: [3], intervalWeeks: 1, startTime: '09:00', endTime: '11:00', firstDate: '2026-06-18', endDate: null, note: 'gym' } });
+    const plain = viaToken.body.items.find((i: { id: number }) => i.id === oneOff);
+    assert.ok(!('series' in plain) && !('seriesCan' in plain), 'a one-off has neither key');
   });
 });
 
@@ -424,6 +445,9 @@ test('docs/API.md names every field of the real responses, every field it names 
     insertFuel(h.t, { userId: h.anna.id, at: day(7), totalCents: 6000 });
     insertUsage(h.t, { userId: h.anna.id, start: day(6), end: iso(h, -6 * DAY + HOUR), odometerStart: 5300, odometerEnd: 5500 });
     insertFuel(h.t, { userId: h.carla.id, at: day(5), totalCents: 6000 });
+    // An occurrence of a standing reservation, so that the keys of its series info exist too.
+    const series = insertSeries(h.t, { userId: h.carla.id, weekdays: 1, firstDate: '2026-06-22', note: 'gym' });
+    insertReservation(h.t, { userId: h.carla.id, start: iso(h, 2 * DAY), end: iso(h, 2 * DAY + HOUR), seriesId: series, seriesDate: '2026-06-22' });
 
     const anon = h.t.client();
     const token = await tokenOf(h.anna);
@@ -439,6 +463,8 @@ test('docs/API.md names every field of the real responses, every field it names 
     assert.ok(status.car.holder && status.next && status.myNext, 'the fixture fills the nullable parts of the status');
     const withDrive = (real.reservations as { items: Array<{ drive: unknown }> }).items.find((i) => i.drive !== null);
     assert.ok(withDrive, 'a reservation with a drive is in the answer');
+    assert.ok((real.reservations as { items: Array<{ series?: unknown }> }).items.some((i) => i.series), 'and an occurrence of a standing reservation');
+    assert.ok(!keysOf(real.reservations).has('seriesCan'), 'the buttons of the series are not in a token answer');
 
     const doc = fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'API.md'), 'utf8');
     const realKeys = new Set<string>([...keysOf(real.status), ...keysOf(real.reservations), ...keysOf(real.me)]);

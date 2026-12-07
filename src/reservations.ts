@@ -1,6 +1,7 @@
 import { many, one, run, tx, type Db, type KmFor, type ReservationRow, type ReservationStatus, type UsageStatus, type UserRow } from './db.ts';
 import { HttpError, idParam, me, noContent, ok, type Ctx, type Principal, type Req, type Router } from './http.ts';
 import type { Notifier, ReservationSnap } from './notify.ts';
+import { ruleDtoOf, type RuleDto } from './series-rule.ts';
 import { Fields, ValidationError, assertInsideWindow, queryRange, queryUserId, windowBounds } from './validate.ts';
 
 /** 'expired' is never stored: it is a pending suggestion whose start has passed. */
@@ -41,6 +42,15 @@ interface ReservationJoin extends ReservationRow {
   d_km_for: KmFor | null;
   d_km_user_id: number | null;
   d_km_user_name: string | null;
+  // The series of an occurrence (all null for a one-off reservation).
+  s_user_id: number | null;
+  s_weekdays: number | null;
+  s_interval_weeks: number | null;
+  s_start_time: string | null;
+  s_end_time: string | null;
+  s_first_date: string | null;
+  s_end_date: string | null;
+  s_note: string | null;
 }
 
 export interface ReservationDto {
@@ -62,6 +72,19 @@ export interface ReservationDto {
   drive: ReservationDrive | null;
   /** Invariant: 'registered' always comes with a non-null drive. */
   kmState: KmState;
+  /** Only on a reservation that belongs to a standing reservation (a series): which one, for which rule date, and its rule. */
+  series?: ReservationSeries;
+  /** Only with `series`: whether the person may change or stop the series (the holder and admins). `can` is not touched. */
+  seriesCan?: { edit: boolean; stop: boolean };
+}
+
+/** The series info of an occurrence. `date` is the rule date that names it: it stays when the reservation is moved. */
+export interface ReservationSeries {
+  id: number;
+  date: string;
+  /** Changed by itself (time or note) after it was made: a change of the series asks before it overwrites it. */
+  edited: boolean;
+  rule: RuleDto;
 }
 
 /** A finished drive with both odometer readings: the only kind of drive whose kilometres count. `a` is the usage alias. */
@@ -101,13 +124,16 @@ const SELECT = `SELECT r.*, u.display_name AS user_name, c.display_name AS creat
          (${REGISTERED_SQL}) AS registered,
          d.id AS d_id, d.user_id AS d_user_id, du.display_name AS d_user_name, d.status AS d_status,
          d.odometer_start AS d_odo_start, d.odometer_end AS d_odo_end, d.reservation_id AS d_reservation_id,
-         d.km_for AS d_km_for, d.km_user_id AS d_km_user_id, dku.display_name AS d_km_user_name
+         d.km_for AS d_km_for, d.km_user_id AS d_km_user_id, dku.display_name AS d_km_user_name,
+         s.user_id AS s_user_id, s.weekdays AS s_weekdays, s.interval_weeks AS s_interval_weeks, s.start_time AS s_start_time,
+         s.end_time AS s_end_time, s.first_date AS s_first_date, s.end_date AS s_end_date, s.note AS s_note
   FROM reservations r
   JOIN users u ON u.id = r.user_id
   JOIN users c ON c.id = r.created_by
   LEFT JOIN usage d ON d.id = ${DRIVE_PICK_SQL}
   LEFT JOIN users du ON du.id = d.user_id
-  LEFT JOIN users dku ON dku.id = d.km_user_id`;
+  LEFT JOIN users dku ON dku.id = d.km_user_id
+  LEFT JOIN reservation_series s ON s.id = r.series_id`;
 
 // ------------------------------------------------------------- permissions
 // One place decides who may do what. The same functions guard the mutating
@@ -176,6 +202,29 @@ function driveOf(row: ReservationJoin): ReservationDrive | null {
   };
 }
 
+/** The series part of an occurrence's DTO: nothing at all for a one-off reservation, so those DTOs keep exactly the keys they had. */
+function seriesPart(row: ReservationJoin, actor: Principal): Pick<ReservationDto, 'series' | 'seriesCan'> {
+  if (row.series_id === null || row.series_date === null || row.s_weekdays === null) return {};
+  const may = actor.role === 'admin' || actor.id === row.s_user_id;
+  return {
+    series: {
+      id: row.series_id,
+      date: row.series_date,
+      edited: row.series_edited === 1,
+      rule: ruleDtoOf({
+        weekdays: row.s_weekdays,
+        interval_weeks: row.s_interval_weeks as number,
+        start_time: row.s_start_time as string,
+        end_time: row.s_end_time as string,
+        first_date: row.s_first_date as string,
+        end_date: row.s_end_date,
+        note: row.s_note as string,
+      }),
+    },
+    seriesCan: { edit: may, stop: may },
+  };
+}
+
 export function toDto(row: ReservationJoin, actor: Principal, nowIso: string): ReservationDto {
   const drive = driveOf(row);
   return {
@@ -194,6 +243,7 @@ export function toDto(row: ReservationJoin, actor: Principal, nowIso: string): R
     can: canFlags(actor, row, nowIso),
     drive,
     kmState: row.registered === 1 ? 'registered' : drive?.status === 'draft' ? 'draft' : 'missing',
+    ...seriesPart(row, actor),
   };
 }
 
@@ -239,16 +289,20 @@ export function findOverlap(
   start: string,
   end: string,
   excludeId = -1,
+  /** Reservations to look past as well: the ones of a series that a bulk change has not moved yet. */
+  ignoreIds: readonly number[] = [],
 ): { id: number; start: string; end: string; userName: string } | undefined {
+  const ignore = ignoreIds.length > 0 ? ` AND r.id NOT IN (${ignoreIds.map(() => '?').join(', ')})` : '';
   const row = one<{ id: number; start_utc: string; end_utc: string; user_name: string }>(
     db,
     `SELECT r.id, r.start_utc, r.end_utc, u.display_name AS user_name
        FROM reservations r JOIN users u ON u.id = r.user_id
-      WHERE r.status = 'confirmed' AND r.id != ? AND r.start_utc < ? AND ? < r.end_utc
+      WHERE r.status = 'confirmed' AND r.id != ? AND r.start_utc < ? AND ? < r.end_utc${ignore}
       ORDER BY r.start_utc LIMIT 1`,
     excludeId,
     end,
     start,
+    ...ignoreIds,
   );
   return row && { id: row.id, start: row.start_utc, end: row.end_utc, userName: row.user_name };
 }
@@ -318,6 +372,22 @@ export function listReservations(ctx: Ctx, actor: Principal, query: URLSearchPar
   }
   const rows = many<ReservationJoin>(ctx.db, `${SELECT} WHERE ${where.join(' AND ')} ORDER BY r.start_utc, r.id`, ...params);
   return { items: rows.map((r) => toDto(r, actor, nowIso)), window: range };
+}
+
+/**
+ * Remember that a date of a standing reservation was cancelled by somebody, so the daily top-up never books it again.
+ * Cancelling a date again replaces an older reason ('conflict', 'invalid_time') with 'cancelled'.
+ */
+export function recordCancelledSkip(db: Db, seriesId: number, seriesDate: string, byUserId: number | null, nowIso: string): void {
+  run(
+    db,
+    `INSERT INTO reservation_series_skips (series_id, series_date, reason, by_user_id, created_at) VALUES (?, ?, 'cancelled', ?, ?)
+     ON CONFLICT (series_id, series_date) DO UPDATE SET reason = 'cancelled', by_user_id = excluded.by_user_id, created_at = excluded.created_at`,
+    seriesId,
+    seriesDate,
+    byUserId,
+    nowIso,
+  );
 }
 
 function overlapError(conflict: NonNullable<ReturnType<typeof findOverlap>>): HttpError {
@@ -447,7 +517,19 @@ export function registerReservationRoutes(router: Router, ctx: Ctx, notifier?: N
       } else if (start <= nowIso) {
         throw new ValidationError({ start: 'must_be_in_future' });
       }
-      run(db, 'UPDATE reservations SET start_utc = ?, end_utc = ?, note = ?, updated_at = ? WHERE id = ?', start, end, note, nowIso, id);
+      // An occurrence that is really changed (not just saved again) is "individually changed" for good: it keeps its place in
+      // the series (the rule date names it, wherever it is moved to) and a later change of the series asks before it overwrites it.
+      const changed = start !== fresh.start_utc || end !== fresh.end_utc || note !== fresh.note;
+      run(
+        db,
+        'UPDATE reservations SET start_utc = ?, end_utc = ?, note = ?, series_edited = ?, updated_at = ? WHERE id = ?',
+        start,
+        end,
+        note,
+        fresh.series_id !== null && (changed || fresh.series_edited === 1) ? 1 : 0,
+        nowIso,
+        id,
+      );
       return load(db, id);
     });
     ctx.log({ event: 'reservation.updated', id, by: actor.id });
@@ -459,10 +541,16 @@ export function registerReservationRoutes(router: Router, ctx: Ctx, notifier?: N
     const actor = me(req);
     const id = idParam(req.params['id']);
     const row = loadFor(db, actor, id, 'cancel');
-    run(db, 'DELETE FROM reservations WHERE id = ?', id);
+    const nowIso = nowDate().toISOString();
+    // Cancelling one date of a standing reservation skips that date for good: the row goes and so does any chance of the
+    // top-up booking it again, in one transaction.
+    tx(db, () => {
+      run(db, 'DELETE FROM reservations WHERE id = ?', id);
+      if (row.series_id !== null && row.series_date !== null) recordCancelledSkip(db, row.series_id, row.series_date, actor.id, nowIso);
+    });
     ctx.log({ event: 'reservation.deleted', id, by: actor.id, status: row.status, userId: row.user_id });
     // Cancelled (confirmed) or withdrawn (a suggestion): the person it is for hears about it unless they did it themselves.
-    notifier?.emit('reservation.deleted', () => ({ actor, reservation: snapOf(row, nowDate().toISOString()) }));
+    notifier?.emit('reservation.deleted', () => ({ actor, reservation: snapOf(row, nowIso) }));
     return noContent();
   });
 

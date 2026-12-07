@@ -336,6 +336,10 @@ function pushCases(): Case[] {
   for (const location of [...Object.keys(T.LOCATION_LABEL), 'nowhere']) {
     add(`damageReported ${location}`, T.damageReported({ actor: WHO, location, description: 'Een deuk in de linkerachterdeur, ontstaan op de parkeerplaats. '.repeat(10) }));
   }
+  for (const change of ['edited', 'stopped'] as const) add(`seriesChangedByOther ${change}`, T.seriesChangedByOther({ actor: WHO, change, from: '2026-06-22' }));
+  for (const count of [1, 3, 40]) {
+    add(`seriesConflicts ${count}`, T.seriesConflicts({ dates: Array.from({ length: count }, (_, i) => `2026-07-${String(i % 28 + 1).padStart(2, '0')}`) }));
+  }
   return cases;
 }
 
@@ -556,6 +560,7 @@ test('the Account page tells the real reminder timing and has a line for every f
     tankbeurt: ['fuelCreated', 'fuelInYourName', 'fuelShareChanged', 'fuelMarked', 'fuelSelfPaid'],
     verkeersboete: ['ticket'],
     schade: ['damageReported'],
+    'vaste reserveringen': ['seriesChangedByOther', 'seriesConflicts'],
     herinnering: ['reminder'],
   };
   const exported = Object.entries(T)

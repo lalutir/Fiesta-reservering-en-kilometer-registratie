@@ -1255,9 +1255,10 @@ test('a v7 file with rows upgrades to v8 without losing anything, and leaves one
   const copy = path.join(path.dirname(file), 'backups', 'pre-migrate-v7.db');
   assert.equal(fs.existsSync(copy), false, 'opening a database at its own version writes no copy');
 
-  const v8 = openDb(file);
+  // The v8-era tests stop at the eighth migration: the app has moved on (v9), these are about the v7 to v8 step.
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
   assert.equal(schemaVersion(v8), 8);
-  assert.equal(schemaVersion(v8), SCHEMA_VERSION);
+  assert.ok(SCHEMA_VERSION >= 8, 'the app is at v8 or later');
   assert.deepEqual(many(v8, 'SELECT id FROM api_tokens'), [], 'the new tables start empty: nobody has a token or a feed yet');
   assert.deepEqual(many(v8, 'SELECT user_id FROM calendar_feeds'), []);
   assert.deepEqual(many(v8, 'SELECT id FROM usage'), [{ id: drive }], 'drives are untouched');
@@ -1278,7 +1279,7 @@ test('a v7 file with rows upgrades to v8 without losing anything, and leaves one
   );
 
   const mtime = fs.statSync(copy).mtimeMs;
-  openDb(file).close();
+  openDb(file, MIGRATIONS.slice(0, 8)).close();
   assert.equal(fs.statSync(copy).mtimeMs, mtime, 'opening again does not touch the copy');
 });
 
@@ -1290,7 +1291,7 @@ test('migration 8 is purely additive: every table and index of a v7 file is exac
   const before = objects(v7);
   v7.close();
 
-  const v8 = openDb(file);
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
   const after = objects(v8);
   v8.close();
 
@@ -1302,15 +1303,16 @@ test('migration 8 is purely additive: every table and index of a v7 file is exac
   assert.deepEqual(added.sort(), ['index:api_tokens_user on api_tokens', 'table:api_tokens on api_tokens', 'table:calendar_feeds on calendar_feeds']);
 });
 
-test('a v4 file goes straight to v8 in one open, with the one copy of what it was', (tctx) => {
+test('a v4 file goes straight to the newest schema in one open, with the one copy of what it was', (tctx) => {
   const file = tempFile(tctx);
   const v4 = openDb(file, MIGRATIONS.slice(0, 4));
   addUser(v4);
   v4.close();
 
   const db = openDb(file);
-  assert.equal(schemaVersion(db), 8);
-  assert.ok(tablesOf(db).includes('api_tokens') && tablesOf(db).includes('calendar_feeds'));
+  assert.equal(schemaVersion(db), SCHEMA_VERSION);
+  assert.ok(tablesOf(db).includes('api_tokens') && tablesOf(db).includes('calendar_feeds'), 'the v8 step ran');
+  assert.ok(tablesOf(db).includes('reservation_series') && tablesOf(db).includes('reservation_series_skips'), 'and the v9 step');
   assert.ok(tablesOf(db).includes('stats_months'), 'the v7 step ran first');
   db.close();
   assert.deepEqual(
@@ -1329,7 +1331,7 @@ test('the real v8 upgrade is all or nothing: a table already in the way leaves t
   v7.exec('CREATE TABLE calendar_feeds (stranger INTEGER)');
   v7.close();
 
-  assert.throws(() => openDb(file), /table calendar_feeds already exists/);
+  assert.throws(() => openDb(file, MIGRATIONS.slice(0, 8)), /table calendar_feeds already exists/);
 
   const after = openDb(file, MIGRATIONS.slice(0, 7));
   assert.equal(schemaVersion(after), 7, 'the version was not bumped');
@@ -1338,7 +1340,7 @@ test('the real v8 upgrade is all or nothing: a table already in the way leaves t
   assert.deepEqual(many(after, 'SELECT id, user_id FROM usage'), [{ id: drive, user_id: anna }], 'the data is untouched');
   after.exec('DROP TABLE calendar_feeds');
   after.close();
-  const v8 = openDb(file);
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
   assert.equal(schemaVersion(v8), 8);
   assert.ok(tablesOf(v8).includes('api_tokens'));
   assert.equal(columnsOf(v8, 'calendar_feeds')[0], 'user_id');
@@ -1390,5 +1392,244 @@ test('calendar_feeds: one row per person, a 43-character secret, a unique digest
   assert.throws(() => insert(999, 'U'.repeat(43), 'c'.repeat(64)), /FOREIGN KEY constraint failed/);
   run(db, 'DELETE FROM users WHERE id = ?', anna);
   assert.deepEqual(many(db, 'SELECT user_id FROM calendar_feeds'), []);
+  db.close();
+});
+
+// ------------------------------------------ schema v9 (standing weekly reservations)
+
+interface SeriesSeed {
+  weekdays: number;
+  interval: number;
+  start: string;
+  end: string;
+  first: string;
+  anchor: string;
+  last: string | null;
+  note: string;
+  created: string;
+}
+
+function addSeries(db: Db, userId: number, over: Partial<SeriesSeed> = {}): number {
+  const s: SeriesSeed = { weekdays: 1, interval: 1, start: '10:00', end: '12:00', first: '2026-06-15', anchor: '2026-06-15', last: null, note: '', created: GOOD, ...over };
+  return run(
+    db,
+    `INSERT INTO reservation_series (user_id, weekdays, interval_weeks, start_time, end_time, first_date, anchor_date, end_date, note, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    userId,
+    s.weekdays,
+    s.interval,
+    s.start,
+    s.end,
+    s.first,
+    s.anchor,
+    s.last,
+    s.note,
+    s.created,
+    GOOD,
+  ).lastInsertRowid;
+}
+
+function addOccurrence(db: Db, userId: number, seriesId: number | null, date: string | null, over: { start?: string; end?: string; edited?: number } = {}): number {
+  return run(
+    db,
+    `INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, series_id, series_date, series_edited, created_at, updated_at)
+     VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?)`,
+    userId,
+    userId,
+    over.start ?? GOOD,
+    over.end ?? LATER,
+    seriesId,
+    date,
+    over.edited ?? 0,
+    GOOD,
+    GOOD,
+  ).lastInsertRowid;
+}
+
+test('a v8 file with rows upgrades to v9 without losing anything, every reservation stays a one-off, and one pre-migrate-v8 copy has neither new table', (tctx) => {
+  const file = tempFile(tctx);
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
+  assert.equal(schemaVersion(v8), 8);
+  const anna = addUser(v8, 'anna');
+  const drive = addUsage(v8, anna);
+  const reservation = addReservation(v8, anna);
+  const pending = run(
+    v8,
+    "INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?, 'maybe', ?, ?)",
+    anna,
+    anna,
+    '2026-06-20T10:00:00.000Z',
+    '2026-06-20T12:00:00.000Z',
+    GOOD,
+    GOOD,
+  ).lastInsertRowid;
+  run(v8, 'INSERT INTO api_tokens (user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)', anna, 'x', TOKEN_HASH, GOOD);
+  v8.close();
+
+  const copy = path.join(path.dirname(file), 'backups', 'pre-migrate-v8.db');
+  assert.equal(fs.existsSync(copy), false, 'opening a database at its own version writes no copy');
+
+  const v9 = openDb(file);
+  assert.equal(schemaVersion(v9), 9);
+  assert.equal(schemaVersion(v9), SCHEMA_VERSION);
+  assert.deepEqual(many(v9, 'SELECT id FROM reservation_series'), [], 'the new tables start empty: nothing is back-filled');
+  assert.deepEqual(many(v9, 'SELECT series_id FROM reservation_series_skips'), []);
+  assert.deepEqual(
+    many(v9, 'SELECT id, status, note, series_id, series_date, series_edited FROM reservations ORDER BY id'),
+    [
+      { id: reservation, status: 'confirmed', note: '', series_id: null, series_date: null, series_edited: 0 },
+      { id: pending, status: 'pending', note: 'maybe', series_id: null, series_date: null, series_edited: 0 },
+    ],
+    'every existing reservation is a plain one-off reservation: no series, no date, not edited',
+  );
+  assert.deepEqual(many(v9, 'SELECT id FROM usage'), [{ id: drive }], 'drives are untouched');
+  assert.equal(many(v9, 'SELECT id FROM api_tokens').length, 1, 'and so is everything of the earlier steps');
+  v9.close();
+
+  assert.ok(fs.existsSync(copy), 'backups/pre-migrate-v8.db was written');
+  const old = openDb(copy, MIGRATIONS.slice(0, 8));
+  assert.equal(schemaVersion(old), 8);
+  assert.ok(!tablesOf(old).includes('reservation_series') && !tablesOf(old).includes('reservation_series_skips'));
+  assert.ok(!columnsOf(old, 'reservations').includes('series_id'), 'the copy is what the file was before');
+  assert.equal(many(old, 'SELECT id FROM reservations').length, 2);
+  old.close();
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(copy)).filter((name) => !name.endsWith('-wal') && !name.endsWith('-shm')),
+    ['pre-migrate-v8.db'],
+    'no temporary file is left behind',
+  );
+
+  const mtime = fs.statSync(copy).mtimeMs;
+  openDb(file).close();
+  assert.equal(fs.statSync(copy).mtimeMs, mtime, 'opening again does not touch the copy');
+});
+
+test('migration 9 is purely additive: every table and index of a v8 file is exactly as it was, except three columns added to reservations', (tctx) => {
+  const file = tempFile(tctx);
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
+  const objects = (db: Db): Array<{ type: string; name: string; tbl_name: string; sql: string | null }> =>
+    many(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name");
+  const before = objects(v8);
+  const reservationColumns = columnsOf(v8, 'reservations');
+  v8.close();
+
+  const v9 = openDb(file);
+  const after = objects(v9);
+  const grown = columnsOf(v9, 'reservations');
+  v9.close();
+
+  for (const object of before) {
+    if (object.name === 'reservations') continue; // ALTER TABLE ADD COLUMN rewrites its sql text: compared by columns below
+    assert.deepEqual(after.find((o) => o.type === object.type && o.name === object.name), object, `${object.type} ${object.name} is untouched (same definition, nothing altered or rebuilt)`);
+  }
+  assert.deepEqual(grown.slice(0, reservationColumns.length), reservationColumns, 'the old columns of reservations are where they were');
+  assert.deepEqual(grown.slice(reservationColumns.length), ['series_id', 'series_date', 'series_edited'], 'only these three were added');
+  const known = new Set(before.map((o) => `${o.type}:${o.name}`));
+  const added = after.filter((o) => !known.has(`${o.type}:${o.name}`)).map((o) => `${o.type}:${o.name} on ${o.tbl_name}`);
+  assert.deepEqual(added.sort(), [
+    'index:reservation_series_skips_date on reservation_series_skips',
+    'index:reservation_series_user on reservation_series',
+    'index:reservations_series_date on reservations',
+    'table:reservation_series on reservation_series',
+    'table:reservation_series_skips on reservation_series_skips',
+  ]);
+});
+
+test('the real v9 upgrade is all or nothing: a table already in the way leaves the v8 file as it was, with neither new table nor new column, and a retry works', (tctx) => {
+  const file = tempFile(tctx);
+  const v8 = openDb(file, MIGRATIONS.slice(0, 8));
+  const anna = addUser(v8);
+  const reservation = addReservation(v8, anna);
+  // The second table of the step is the one in the way: the first one was already created when it fails.
+  v8.exec('CREATE TABLE reservation_series_skips (stranger INTEGER)');
+  v8.close();
+
+  assert.throws(() => openDb(file), /table reservation_series_skips already exists/);
+
+  const after = openDb(file, MIGRATIONS.slice(0, 8));
+  assert.equal(schemaVersion(after), 8, 'the version was not bumped');
+  assert.ok(!tablesOf(after).includes('reservation_series'), 'the first CREATE TABLE was rolled back with the rest of the step');
+  assert.ok(!columnsOf(after, 'reservations').includes('series_id'), 'and no column was added');
+  assert.deepEqual(columnsOf(after, 'reservation_series_skips'), ['stranger'], 'the stranger table is untouched');
+  assert.deepEqual(many(after, 'SELECT id FROM reservations'), [{ id: reservation }], 'the data is untouched');
+  after.exec('DROP TABLE reservation_series_skips');
+  after.close();
+  const v9 = openDb(file);
+  assert.equal(schemaVersion(v9), 9);
+  assert.ok(tablesOf(v9).includes('reservation_series'));
+  assert.deepEqual(columnsOf(v9, 'reservation_series_skips'), ['series_id', 'series_date', 'reason', 'by_user_id', 'created_at']);
+  v9.close();
+});
+
+test('reservation_series: at least one weekday and one week, real wall-clock times that differ, real dates, an anchor that is not after the first date', () => {
+  const db = memoryDb();
+  const anna = addUser(db);
+  assert.ok(addSeries(db, anna) > 0);
+  assert.ok(addSeries(db, anna, { weekdays: 127, interval: 4, start: '23:30', end: '00:00', last: '2026-12-31' }) > 0, 'every day, every four weeks, over midnight');
+  assert.ok(addSeries(db, anna, { first: '2026-06-22', anchor: '2026-06-01' }) > 0, 'an older anchor than the first date is how an edited series keeps counting');
+  assert.ok(addSeries(db, anna, { first: '2026-06-22', last: '2026-06-21' }) > 0, 'a series stopped from its first date on ends before it starts');
+  const bad: Array<[string, Partial<SeriesSeed>]> = [
+    ['no weekday', { weekdays: 0 }],
+    ['a weekday bit beyond Sunday', { weekdays: 128 }],
+    ['zero weeks', { interval: 0 }],
+    ['a negative interval', { interval: -1 }],
+    ['a start that is not a time', { start: '10.00' }],
+    ['a start of 24:00', { start: '24:00' }],
+    ['a start with a missing zero', { start: '9:00' }],
+    ['an end of 25:00', { end: '25:00' }],
+    ['an end equal to the start', { end: '10:00' }],
+    ['a date that does not exist', { first: '2026-02-30', anchor: '2026-02-30' }],
+    ['a first date in the wrong shape', { first: '2026-6-15', anchor: '2026-06-01' }],
+    ['an anchor after the first date', { anchor: '2026-06-16' }],
+    ['an end date that does not exist', { last: '2026-13-01' }],
+    ['a note over 500 characters', { note: 'x'.repeat(501) }],
+    ['a creation time that is not UTC', { created: '2026-06-15 10:00:00' }],
+  ];
+  for (const [name, over] of bad) assert.throws(() => addSeries(db, anna, over), /CHECK constraint failed/, name);
+  assert.throws(() => addSeries(db, 999), /FOREIGN KEY constraint failed/, 'a series belongs to a person');
+  assert.ok(addSeries(db, anna, { note: 'x'.repeat(500) }) > 0);
+  db.close();
+});
+
+test('reservation_series_skips: one skip per series and date, a real date, a reason of 1 to 40 characters, a system skip has no person', () => {
+  const db = memoryDb();
+  const anna = addUser(db);
+  const series = addSeries(db, anna);
+  const skip = (date = '2026-06-22', reason = 'cancelled', by: number | null = anna, created = GOOD, id = series): number =>
+    run(db, 'INSERT INTO reservation_series_skips (series_id, series_date, reason, by_user_id, created_at) VALUES (?, ?, ?, ?, ?)', id, date, reason, by, created).changes;
+  assert.equal(skip(), 1);
+  assert.throws(() => skip(), (err: unknown) => isUniqueViolation(err), 'a date is skipped once');
+  assert.equal(skip('2026-06-29', 'conflict', null), 1, 'a skip made by the system has no person');
+  assert.throws(() => skip('2026-02-30'), /CHECK constraint failed/);
+  assert.throws(() => skip('2026-07-06', ''), /CHECK constraint failed/, 'a reason is at least one character');
+  assert.throws(() => skip('2026-07-06', 'x'.repeat(41)), /CHECK constraint failed/, 'and at most 40');
+  assert.equal(skip('2026-07-06', 'released', anna), 1, 'the list of reasons is not in the table: the next change can add one without a migration');
+  assert.throws(() => skip('2026-07-13', 'cancelled', anna, '2026-06-15'), /CHECK constraint failed/);
+  assert.throws(() => skip('2026-07-13', 'cancelled', anna, GOOD, 999), /FOREIGN KEY constraint failed/, 'a skip belongs to a series');
+  assert.throws(() => skip('2026-07-13', 'cancelled', 999), /FOREIGN KEY constraint failed/, 'and to a person or to nobody');
+  db.close();
+});
+
+test('reservations: series_id and series_date come together, the date is the identity of an occurrence, and only an occurrence can be marked edited', () => {
+  const db = memoryDb();
+  const anna = addUser(db);
+  const series = addSeries(db, anna);
+  const other = addSeries(db, anna, { first: '2026-06-16', anchor: '2026-06-16' });
+  assert.ok(addOccurrence(db, anna, series, '2026-06-22', { start: '2026-06-22T08:00:00.000Z', end: '2026-06-22T10:00:00.000Z' }) > 0);
+  assert.throws(() => addOccurrence(db, anna, series, '2026-06-22', { start: '2026-06-23T08:00:00.000Z', end: '2026-06-23T10:00:00.000Z' }), (err: unknown) => isUniqueViolation(err), 'one reservation per series and rule date, wherever it sits in time');
+  assert.ok(addOccurrence(db, anna, other, '2026-06-22', { start: '2026-06-24T08:00:00.000Z', end: '2026-06-24T10:00:00.000Z' }) > 0, 'another series may have the same date');
+  assert.ok(addOccurrence(db, anna, null, null, { start: '2026-06-25T08:00:00.000Z', end: '2026-06-25T10:00:00.000Z' }) > 0);
+  assert.ok(addOccurrence(db, anna, null, null, { start: '2026-06-26T08:00:00.000Z', end: '2026-06-26T10:00:00.000Z' }) > 0, 'any number of one-offs');
+  assert.throws(() => addOccurrence(db, anna, series, null), /CHECK constraint failed/, 'a series without a date');
+  assert.throws(() => addOccurrence(db, anna, null, '2026-06-29'), /CHECK constraint failed/, 'a date without a series');
+  assert.throws(() => addOccurrence(db, anna, series, '2026-06-31'), /CHECK constraint failed/, 'a date that does not exist');
+  assert.throws(() => addOccurrence(db, anna, 999, '2026-06-29'), /FOREIGN KEY constraint failed/, 'a series that does not exist');
+  assert.throws(() => addOccurrence(db, anna, null, null, { edited: 1 }), /CHECK constraint failed/, 'a one-off is never "edited"');
+  assert.throws(() => addOccurrence(db, anna, series, '2026-06-29', { edited: 2 }), /CHECK constraint failed/);
+  assert.ok(addOccurrence(db, anna, series, '2026-06-29', { edited: 1, start: '2026-06-29T08:00:00.000Z', end: '2026-06-29T10:00:00.000Z' }) > 0);
+  // Taking the series away from an occurrence must clear both columns and the mark together: one without the other is refused.
+  assert.throws(() => run(db, 'UPDATE reservations SET series_id = NULL WHERE series_id = ? AND series_date = ?', series, '2026-06-22'), /CHECK constraint failed/);
+  assert.equal(run(db, 'UPDATE reservations SET series_id = NULL, series_date = NULL, series_edited = 0 WHERE series_id = ? AND series_date = ?', series, '2026-06-22').changes, 1);
+  assert.throws(() => run(db, 'DELETE FROM reservation_series WHERE id = ?', other), /FOREIGN KEY constraint failed/, 'a series with reservations cannot be deleted from under them');
   db.close();
 });

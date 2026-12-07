@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DISPLAY_LOCALE,
   addCalendarMonths,
+  addDateKeyDays,
   addDateKeyYears,
   addMonthKey,
   daysBetween,
@@ -14,11 +15,13 @@ import {
   localDateKey,
   localInputToUtc,
   localToUtc,
+  mondayOf,
   monthKeyOf,
   parseDateKey,
   parseMonthKey,
   startOfLocalDay,
   utcToLocalInput,
+  weekdayIndex,
   zonedParts,
 } from '../shared/time.js';
 
@@ -233,6 +236,39 @@ test('the date helpers give the same answers whatever the zone of the process is
     if (saved === undefined) delete process.env['TZ'];
     else process.env['TZ'] = saved;
   }
+});
+
+// ---- date-key arithmetic for the standing reservations: add days, Monday-first weekday, the Monday of a week
+
+test('addDateKeyDays crosses months, years and leap days, and a clock change is a day like any other', () => {
+  assert.equal(addDateKeyDays('2026-06-15', 0), '2026-06-15');
+  assert.equal(addDateKeyDays('2026-06-15', 1), '2026-06-16');
+  assert.equal(addDateKeyDays('2026-06-30', 1), '2026-07-01');
+  assert.equal(addDateKeyDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDateKeyDays('2027-01-01', -1), '2026-12-31');
+  assert.equal(addDateKeyDays('2028-02-28', 1), '2028-02-29', 'a leap day exists in 2028');
+  assert.equal(addDateKeyDays('2027-02-28', 1), '2027-03-01', 'and not in 2027');
+  assert.equal(addDateKeyDays('2026-03-28', 2), '2026-03-30', 'across the spring clock change (29 March 2026): still two days');
+  assert.equal(addDateKeyDays('2026-10-24', 2), '2026-10-26', 'across the autumn clock change (25 October 2026)');
+  assert.equal(addDateKeyDays('2026-01-01', 365), '2027-01-01');
+  assert.equal(addDateKeyDays('2026-01-01', -365), '2025-01-01');
+  assert.equal(addDateKeyDays('2000-01-01', -1), '1999-12-31');
+  assert.throws(() => addDateKeyDays('2026-02-30', 1), RangeError);
+  assert.throws(() => addDateKeyDays('nonsense', 1), RangeError);
+});
+
+test('weekdayIndex counts Monday as 0 and Sunday as 6, and mondayOf finds the Monday of the Monday-first week', () => {
+  // 15 June 2026 is a Monday.
+  const week = ['2026-06-15', '2026-06-16', '2026-06-17', '2026-06-18', '2026-06-19', '2026-06-20', '2026-06-21'];
+  assert.deepEqual(week.map(weekdayIndex), [0, 1, 2, 3, 4, 5, 6]);
+  for (const day of week) assert.equal(mondayOf(day), '2026-06-15', `the Monday of ${day}`);
+  assert.equal(mondayOf('2026-06-22'), '2026-06-22', 'the next Monday starts the next week');
+  assert.equal(mondayOf('2027-01-01'), '2026-12-28', 'a week across the new year: Friday 1 January 2027 belongs to the week of 28 December');
+  assert.equal(mondayOf('2024-03-01'), '2024-02-26', 'a week across a leap day');
+  assert.equal(weekdayIndex('2000-01-01'), 5, 'a Saturday');
+  assert.equal(weekdayIndex('2100-12-31'), 4, 'a Friday');
+  assert.throws(() => weekdayIndex('2026-13-01'), RangeError);
+  assert.throws(() => mondayOf('x'), RangeError);
 });
 
 // ------------------------------------------------------------ calendar months (statistics)

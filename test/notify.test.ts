@@ -15,9 +15,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LOCATIONS } from '../src/car.ts';
-import { run } from '../src/db.ts';
+import { many, one, run } from '../src/db.ts';
 import { EVENTS, createNotifier, fit, row, type Events } from '../src/notify.ts';
-import { LOCATION_LABEL, damageReported } from '../src/notify-texts.ts';
+import { LOCATION_LABEL, damageReported, seriesConflicts } from '../src/notify-texts.ts';
 import { createPush } from '../src/push.ts';
 import { S } from '../public/strings.js';
 import { formatLocal, localDateKey } from '../shared/time.js';
@@ -129,6 +129,14 @@ const paidUrl = (fuelId: number, debtor: Client): string => `/api/fuel/${fuelId}
 const requested = async (w: World, fuelId: number): Promise<void> => {
   assert.equal((await w.people.anna.post(`/api/fuel/${fuelId}/requests`, { debtorId: w.people.ben.id })).status, 201);
 };
+
+const SERIES_BODY = { weekdays: [0, 3], intervalWeeks: 1, startTime: '09:00', endTime: '11:00', firstDate: '2026-06-15' };
+/** A weekly series for somebody (made through the API; that tells nobody). */
+async function seriesOf(w: World, owner: Name): Promise<{ id: number }> {
+  const res = await w.people[owner].post('/api/series', SERIES_BODY);
+  assert.equal(res.status, 201, res.text);
+  return { id: res.body.series.id as number };
+}
 
 const SCENARIOS: Scenario[] = [
   // ---------------------------------------------------------- 1. a suggestion for you
@@ -564,6 +572,60 @@ const SCENARIOS: Scenario[] = [
     act: (w) => w.people.anna.patch('/api/car/apk', { expiresOn: '2027-03-01' }),
     told: () => ({}),
   },
+  // ---------------------------------------------------------- 9. a standing reservation
+  {
+    name: '9. an admin changes your standing reservation: one push, not one per date',
+    status: 200,
+    prepare: (w) => seriesOf(w, 'anna'),
+    act: (w, c) => w.people.admin.patch(`/api/series/${c.id}`, { from: '2026-07-01', note: 'Another note' }),
+    told: (_w, c) => ({ anna: { title: 'Admin wijzigde je vaste reservering', body: /De wijziging geldt vanaf 1 jul 2026/, url: '/#/series', tag: `series-${c.id}` } }),
+    own: { status: 200, prepare: (w) => seriesOf(w, 'anna'), act: (w, c) => w.people.anna.patch(`/api/series/${c.id}`, { from: '2026-07-01', note: 'Another note' }) },
+  },
+  {
+    name: '9. an admin saves a change to your standing reservation that changes nothing: nobody is told',
+    status: 200,
+    prepare: (w) => seriesOf(w, 'anna'),
+    act: (w, c) => w.people.admin.patch(`/api/series/${c.id}`, { from: '2026-07-01' }),
+    told: () => ({}),
+  },
+  {
+    name: '9. an admin stops your standing reservation: one push, not one per date',
+    status: 200,
+    prepare: (w) => seriesOf(w, 'anna'),
+    act: (w, c) => w.people.admin.post(`/api/series/${c.id}/stop`, { from: '2026-07-01' }),
+    told: (_w, c) => ({ anna: { title: 'Admin stopte je vaste reservering', body: /Vanaf 1 jul 2026 worden er geen reserveringen meer gemaakt/, url: '/#/series', tag: `series-${c.id}` } }),
+    own: { status: 200, prepare: (w) => seriesOf(w, 'anna'), act: (w, c) => w.people.anna.post(`/api/series/${c.id}/stop`, { from: '2026-07-01' }) },
+  },
+  {
+    name: '9. a preview of an admin\'s change tells nobody and writes nothing',
+    status: 200,
+    prepare: (w) => seriesOf(w, 'anna'),
+    act: (w, c) => w.people.admin.patch(`/api/series/${c.id}`, { from: '2026-07-01', note: 'Another note', preview: true }),
+    told: () => ({}),
+  },
+  {
+    name: '9. a preview of an admin\'s stop tells nobody and writes nothing',
+    status: 200,
+    prepare: (w) => seriesOf(w, 'anna'),
+    act: (w, c) => w.people.admin.post(`/api/series/${c.id}/stop`, { from: '2026-07-01', preview: true }),
+    told: () => ({}),
+  },
+  {
+    name: '9. somebody makes a standing reservation for themselves: nobody is told',
+    status: 201,
+    act: (w) => w.people.anna.post('/api/series', SERIES_BODY),
+    told: () => ({}),
+  },
+  {
+    name: '9. somebody cancels one date of their own series: nobody is told',
+    status: 204,
+    prepare: async (w) => {
+      const c = await seriesOf(w, 'anna');
+      return { id: one<{ id: number }>(w.h.t.db, 'SELECT id FROM reservations WHERE series_id = ? ORDER BY start_utc LIMIT 1', c.id)?.id };
+    },
+    act: (w, c) => w.people.anna.del(`/api/reservations/${c.id}`),
+    told: () => ({}),
+  },
 ];
 
 // ------------------------------------------------------------------ the five checks
@@ -990,6 +1052,8 @@ test('the list on the Account page mentions every event of the table, so a new e
     'fuel.paid': [/als betaald of niet betaald gemarkeerd, of iemand zegt je te hebben betaald/],
     'ticket.changed': [/verkeersboete wordt ingevoerd, gewijzigd of verwijderd/],
     'damage.created': [/meldt nieuwe schade aan de auto/],
+    'series.changed': [/wijzigt of stopt een van je vaste reserveringen/],
+    'series.conflict': [/al iets op staat/],
   };
   assert.deepEqual(Object.keys(listed).sort(), Object.keys(EVENTS).sort());
   for (const [kind, patterns] of Object.entries(listed)) {
@@ -1010,6 +1074,8 @@ test('the event table covers every event and each row gives a screen of the app,
     'reservation.changed',
     'reservation.deleted',
     'reservation.suggested',
+    'series.changed',
+    'series.conflict',
     'ticket.changed',
     'usage.changed',
   ]);
@@ -1107,4 +1173,63 @@ test('the words for the places on the car are the same in the notification, the 
   assert.deepEqual(inSql, [...LOCATIONS], 'the CHECK in migration 6 lists the places the route accepts, in the same order');
   assert.deepEqual(Object.keys(LOCATION_LABEL), [...LOCATIONS]);
   assert.deepEqual({ ...LOCATION_LABEL }, { ...S.car.location }, 'the notification says the same words as the screen');
+});
+
+// ------------------------------------------------------------------ the top-up tells the holder about a date that was taken
+
+/** A series of Anna's whose far edge is reached by the clock, with Ben holding one date there. Returns the series id. */
+async function takenDate(w: World): Promise<{ id: number }> {
+  const c = await seriesOf(w, 'anna');
+  w.h.t.clock.set('2026-07-15T10:00:00.000Z');
+  insertReservation(w.h.t, { userId: w.people.ben.id, start: '2027-01-11T08:00:00.000Z', end: '2027-01-11T10:00:00.000Z' }); // Monday 11 January 09:00 local
+  return c;
+}
+
+test('the top-up tells the holder once, on every device, when a date it wanted was taken: not an admin, not the other holder, and not again on the next run', async () => {
+  const w = await world('api');
+  try {
+    const c = await prepared(w, takenDate);
+    w.h.t.app.maintenance.tick();
+    await assertTold(w, { anna: { title: 'Een dag van je vaste reservering is bezet', body: /Er stond al een andere reservering op 11 jan 2027\./, url: '/#/series', tag: `series-${c.id}-conflict` } });
+    w.stub.calls.length = 0;
+    w.h.t.app.maintenance.tick();
+    await assertTold(w, {});
+  } finally {
+    await w.h.t.close();
+  }
+});
+
+test('the top-up tells nobody without a device or with push switched off, and a push service that fails does not stop the top-up or the backup', async () => {
+  for (const mode of ['none', 'rows'] as const) {
+    const w = await world(mode);
+    try {
+      await prepared(w, takenDate);
+      w.h.t.app.maintenance.tick();
+      await assertTold(w, {});
+    } finally {
+      await w.h.t.close();
+    }
+  }
+  const w = await world('api', () => {
+    throw new Error('push service down');
+  });
+  try {
+    const c = await prepared(w, takenDate);
+    assert.doesNotThrow(() => w.h.t.app.maintenance.tick());
+    await w.h.t.app.idle();
+    assert.ok(w.stub.calls.length > 0, 'the sends were attempted');
+    assert.equal(many(w.h.t.db, 'SELECT series_id FROM reservation_series_skips WHERE series_id = ?', c.id).length, 1, 'the skip is recorded all the same');
+    assert.ok(!w.h.t.logs.some((l) => l['event'] === 'error'));
+    assert.ok(!JSON.stringify(w.h.t.logs).includes('push service down'));
+  } finally {
+    await w.h.t.close();
+  }
+});
+
+test('a conflict note for several dates names how many, and the text lists three and counts the rest', () => {
+  const dates = ['2027-01-11', '2027-01-18', '2027-01-25', '2027-02-01', '2027-02-08'];
+  const text = seriesConflicts({ dates });
+  assert.equal(text.title, '5 dagen van je vaste reservering zijn bezet');
+  assert.match(text.body, /11 jan 2027, 18 jan 2027, 25 jan 2027 en nog 2/);
+  assert.equal(seriesConflicts({ dates: dates.slice(0, 1) }).title, 'Een dag van je vaste reservering is bezet');
 });

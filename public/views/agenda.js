@@ -1,8 +1,10 @@
 import { del, get, post } from '../api.js';
 import { VIEWS, calendarHash, clampKey, keyLabel, keysBetween, monthGrid, monthLabel, parseCalendar, reservationDays, stepTarget, viewRange, windowKeys } from '../calendar.js';
 import { actionBar, fmtRange, groupByDay, h, kmOwnerLabel, localDateKey, setBusy } from '../dom.js';
+import { icon } from '../icons.js';
 import { S, errorText } from '../strings.js';
 import { button, confirmSheet, emptyState, linkButton, segmented } from '../ui.js';
+import { openScopeSheet } from './series.js';
 
 export const live = true;
 
@@ -93,6 +95,7 @@ export function reservationCard(app, r, past) {
       h('span', { class: `badge-status ${r.status}`, text: S.status[r.status] }),
     ]),
     h('div', { class: 'when', text: fmtRange(r.start, r.end, app.tz) }),
+    r.series ? h('div', { class: 'series-mark' }, [icon('repeat'), h('span', { text: r.series.edited ? S.agenda.standingEdited : S.agenda.standing })]) : null,
     subtitle ? h('div', { class: 'sub', text: subtitle }) : null,
     r.note ? h('div', { class: 'note', text: r.note }) : null,
     km.line ? h('div', { class: `km-line ${km.state}`, text: km.line }) : null,
@@ -110,16 +113,26 @@ export function reservationCard(app, r, past) {
           })
         : null,
       km.action ? linkButton({ label: km.action.label, href: km.action.href, variant: 'primary' }) : null,
-      r.can.edit ? linkButton({ label: S.edit, href: `#/reserve/${r.id}` }) : null,
+      r.can.edit
+        ? r.series
+          ? button({ label: S.edit, onclick: () => openScopeSheet(app, r, 'edit', () => app.navigate(`#/reserve/${r.id}`)) })
+          : linkButton({ label: S.edit, href: `#/reserve/${r.id}` })
+        : null,
       r.can.cancel
         ? button({
             label: withdrawing ? S.agenda.withdraw : S.agenda.cancelReservation,
             variant: 'danger',
             onclick: async (/** @type {Event} */ e) => {
               const bar = actionBar(e);
+              const cancel = () => void act(bar, () => del(`/api/reservations/${r.id}`), withdrawing ? S.agenda.withdrawn : S.agenda.cancelled);
+              // A date of a vaste reservering: the scope sheet is the question ("Alleen deze" skips this date for good, "Serie stoppen vanaf hier" ends the rest).
+              if (r.series) {
+                openScopeSheet(app, r, 'cancel', cancel);
+                return;
+              }
               // Cancelling takes the reservation away from everybody: a sheet with the action's own name on the yes button.
               if (!(await confirmSheet(withdrawing ? S.agenda.confirmWithdraw : S.agenda.confirmCancel, { confirmLabel: withdrawing ? S.agenda.withdraw : S.agenda.cancelReservation }))) return;
-              void act(bar, () => del(`/api/reservations/${r.id}`), withdrawing ? S.agenda.withdrawn : S.agenda.cancelled);
+              cancel();
             },
           })
         : null,
@@ -255,6 +268,7 @@ function monthView(app, state, items, win, today) {
   const cells = keys.map((key) => {
     const list = byDay.get(key) ?? [];
     const pending = list.filter((r) => r.status === 'pending').length;
+    const standing = list.filter((r) => r.series).length;
     const classes = ['cal-cell'];
     if (!key.startsWith(month)) classes.push('out');
     if (key === today) classes.push('today');
@@ -265,11 +279,15 @@ function monthView(app, state, items, win, today) {
         class: classes.join(' '),
         type: 'button',
         disabled: key < win.min || key > win.max,
-        'aria-label': S.agenda.cellLabel(keyLabel(key, 'day'), key === today, list.length, pending),
+        'aria-label': S.agenda.cellLabel(keyLabel(key, 'day'), key === today, list.length, pending, standing),
         'aria-current': key === today ? 'date' : false,
         onclick: () => app.navigate(calendarHash('day', key)),
       },
-      [h('span', { class: 'cal-num', 'aria-hidden': 'true', text: String(Number(key.slice(8))) }), list.length > 0 ? h('span', { class: 'cal-count', 'aria-hidden': 'true', text: String(list.length) }) : null],
+      [
+        h('span', { class: 'cal-num', 'aria-hidden': 'true', text: String(Number(key.slice(8))) }),
+        list.length > 0 ? h('span', { class: 'cal-count', 'aria-hidden': 'true', text: String(list.length) }) : null,
+        standing > 0 ? icon('repeat', 'cal-repeat') : null,
+      ],
     );
   });
   return [

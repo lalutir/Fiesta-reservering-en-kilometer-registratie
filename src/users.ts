@@ -10,6 +10,7 @@ import {
 } from './auth.ts';
 import { countRows, isUniqueViolation, many, one, run, tx, type Role, type UserRow } from './db.ts';
 import { HttpError, idParam, me, noContent, ok, type Ctx, type Reply, type Router } from './http.ts';
+import { stopSeriesOfHolder } from './series.ts';
 import { revokeUserTokens } from './tokens.ts';
 import { Fields, ValidationError } from './validate.ts';
 
@@ -232,6 +233,7 @@ export function registerUserRoutes(router: Router, ctx: Ctx): void {
     const active = f.bool('active', { optional: true });
     f.done();
     let tokensRevoked = 0;
+    let seriesStopped = { series: 0, cancelled: 0 };
     const updated = tx(db, () => {
       const row = findUser(ctx, id);
       const nextRole = role ?? row.role;
@@ -261,12 +263,14 @@ export function registerUserRoutes(router: Router, ctx: Ctx): void {
         run(db, 'DELETE FROM push_subscriptions WHERE user_id = ?', id);
         tokensRevoked = revokeUserTokens(db, id);
         run(db, 'DELETE FROM calendar_feeds WHERE user_id = ?', id);
+        // Their standing reservations stop today: the dates still to come are cancelled (history stays), and the top-up skips them from now on.
+        seriesStopped = stopSeriesOfHolder(db, id, ctx.clock.now().toISOString(), ctx.config.tz);
       }
       return findUser(ctx, id);
     });
     // The role decides who pays for fuel (admins do not, fuel.ts), so the role a person ends up with is part of the audit line.
     // So is the number of access tokens that a deactivation ended (a count, never a token), as in user.password_reset.
-    ctx.log({ event: 'user.updated', userId: id, by: req.user?.id, role: updated.role, active: updated.active === 1, ...(tokensRevoked > 0 ? { tokensRevoked } : {}) });
+    ctx.log({ event: 'user.updated', userId: id, by: req.user?.id, role: updated.role, active: updated.active === 1, ...(tokensRevoked > 0 ? { tokensRevoked } : {}), ...(seriesStopped.series > 0 ? { seriesStopped: seriesStopped.series, seriesDatesCancelled: seriesStopped.cancelled } : {}) });
     return ok({ user: toUserDto(updated) });
   });
 
