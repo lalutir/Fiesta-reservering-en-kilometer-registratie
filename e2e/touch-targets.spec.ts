@@ -10,6 +10,7 @@
 // table wrapper are measured like everything else and this fails loudly, which is the moment to update DESIGN.md and this list.
 // A failing check is a rule to fix in public/style.css, never a reason to loosen this list.
 import { NAV_NAME, expect, expectNoHorizontalScroll, test } from './fixtures.ts';
+import { addHolder, removeHolder, type Holder } from './household.ts';
 import { openScreen, signInAsAdmin } from './session.ts';
 import type { Page } from '@playwright/test';
 
@@ -302,4 +303,71 @@ test('a standing reservation keeps 44 px targets: its card, the change and stop 
   } finally {
     await page.request.post(`/api/series/${series.id}/stop`, { data: {} });
   }
+});
+
+// ---------------------------------------------------------------- an aanvraag (a claim on a standing reservation)
+
+let holder: Holder | undefined;
+
+test.afterEach(async ({ page }) => {
+  await removeHolder(page, holder);
+  holder = undefined;
+});
+
+test('an aanvraag keeps 44 px targets: the offer on Boeken, the waiting card, the holder\'s Inbox with its two answers, the question before saying yes and the line on the holder\'s date', async ({ page, browser, guard }, testInfo) => {
+  // The offer comes with one designed 409 (see problems.claimOffers in ./fixtures.ts); nothing else may go wrong.
+  guard.claimOffers = 1;
+  await signInAsAdmin(page);
+  // Two weeks out and late in the morning: far from the slots the other specs use (the holder is removed again at the end).
+  holder = await addHolder(browser, page, testInfo, { days: 19, startTime: '10:30', endTime: '11:30' });
+  const { name, date } = holder;
+  const theirs = holder.page;
+
+  await test.step('Boeken with the offer', async () => {
+    await openScreen(page, '#/reserve', /^Boeken/);
+    await page.getByLabel('Van: Datum', { exact: true }).fill(date);
+    await page.getByLabel('Van: Tijd', { exact: true }).fill('10:30');
+    await page.getByLabel('Tot: Datum', { exact: true }).fill(date);
+    await page.getByLabel('Tot: Tijd', { exact: true }).fill('11:30');
+    await page.getByRole('button', { name: 'Reserveren', exact: true }).click();
+    await expect(page.getByRole('button', { name: `Vraag ${name} om akkoord` })).toBeFocused();
+    expectFits(await measure(page), 'Boeken with the offer');
+    await expectNoHorizontalScroll(page, 'Boeken with the offer');
+  });
+
+  await test.step('the Inbox of the person who asked', async () => {
+    await page.getByRole('button', { name: `Vraag ${name} om akkoord` }).click();
+    await expect(page.getByText(`Wacht op akkoord van ${name}`)).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expectFits(await measure(page), 'the Inbox with an aanvraag waiting');
+    await expectNoHorizontalScroll(page, 'the Inbox with an aanvraag waiting');
+  });
+
+  await test.step('the holder\'s Inbox and the question before saying yes', async () => {
+    await openScreen(theirs, '#/inbox', /^Inbox/);
+    await expect(theirs.getByRole('button', { name: 'Akkoord geven', exact: true })).toBeVisible();
+    expectFits(await measure(theirs), 'the holder\'s Inbox');
+    await expectNoHorizontalScroll(theirs, 'the holder\'s Inbox');
+    await theirs.getByRole('button', { name: 'Akkoord geven', exact: true }).click();
+    const sure = theirs.getByRole('dialog');
+    await expect(sure).toBeVisible();
+    expectFits(await measure(theirs), 'the question before saying yes');
+    await expectNoHorizontalScroll(theirs, 'the question before saying yes');
+    // Nothing is answered here: the next step looks at the waiting aanvraag from the holder's own date.
+    await sure.getByRole('button', { name: 'Annuleren' }).click();
+    await expect(sure).toBeHidden();
+  });
+
+  await test.step('the line on the holder\'s own date, and the admin Reserveringen tab with its mark', async () => {
+    await openScreen(theirs, `#/?view=day&date=${date}`, /^Agenda/);
+    await expect(theirs.getByRole('link', { name: /^Aanvraag van / })).toBeVisible();
+    expectFits(await measure(theirs), 'the holder\'s date with an aanvraag on it');
+    await expectNoHorizontalScroll(theirs, 'the holder\'s date with an aanvraag on it');
+    await page.goto('/admin/');
+    await page.getByRole('button', { name: 'Reserveringen', exact: true }).click();
+    await expect(page.getByText(`Aanvraag aan ${name}: wacht op akkoord`)).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expectFits(await measure(page), 'the admin Reserveringen tab with an aanvraag');
+    await expectNoHorizontalScroll(page, 'the admin Reserveringen tab with an aanvraag');
+  });
 });

@@ -21,6 +21,7 @@
 import { many, one, run, tx, type Db, type SeriesRow } from './db.ts';
 import { HttpError, idParam, me, ok, type Ctx, type Principal, type Reply, type Router } from './http.ts';
 import { SYSTEM_ACTOR, type Notifier } from './notify.ts';
+import { announceSettled, settleClaims } from './claims.ts';
 import { findOverlap } from './reservations.ts';
 import {
   SERIES_LIMITS,
@@ -321,7 +322,8 @@ export function stopSeriesOfHolder(db: Db, userId: number, nowIso: string, tz: s
       id,
       nowIso,
     ).changes;
-    run(db, 'DELETE FROM reservation_series_skips WHERE series_id = ? AND series_date >= ?', id, today);
+    // A date that was given to somebody who asked for it stays given (reason 'released'); everything else of those dates is moot.
+    run(db, "DELETE FROM reservation_series_skips WHERE series_id = ? AND series_date >= ? AND reason != 'released'", id, today);
     run(db, 'UPDATE reservation_series SET end_date = ?, updated_at = ? WHERE id = ?', yesterday, nowIso, id);
   }
   return { series: active.length, cancelled };
@@ -666,12 +668,16 @@ export function registerSeriesRoutes(router: Router, ctx: Ctx, notifier?: Notifi
           next.endTime !== old.endTime ||
           next.endDate !== old.endDate ||
           newNote !== row.note;
-        return { holder: { id: row.user_id, name: row.user_name }, result, changed, dto: preview ? null : seriesDto(db, loadSeries(db, id), actor, nowIso, tz) };
+        // Moving or removing dates can free a slot that somebody asked for: that claim is confirmed in this same transaction (and
+        // rolls back with it in a preview). Last, so nothing that books after it can be in its way.
+        const settled = settleClaims(db, nowIso);
+        return { holder: { id: row.user_id, name: row.user_name }, result, changed, settled, dto: preview ? null : seriesDto(db, loadSeries(db, id), actor, nowIso, tz) };
       });
       if (preview) return { result: out.result };
       ctx.log({ event: 'series.edited', id, by: actor.id, from, changed: out.changed, updated: out.result.updated, booked: out.result.booked, removed: out.result.removed, kept: out.result.kept.length });
       // An admin changing somebody else's series: the holder hears it once, not once per date (the actor is never told).
       if (out.changed) notifier?.emit('series.changed', () => ({ actor, series: { id }, holder: out.holder, change: 'edited' as const, from }));
+      announceSettled(ctx, notifier, actor, out.settled);
       return { series: out.dto, result: out.result };
     });
   });
@@ -713,14 +719,18 @@ export function registerSeriesRoutes(router: Router, ctx: Ctx, notifier?: Notifi
             touch(result, r.series_date);
           }
         }
-        run(db, 'DELETE FROM reservation_series_skips WHERE series_id = ? AND series_date >= ?', id, from);
+        // Dates that were given to somebody who asked for them stay given (reason 'released'); the other skips of those dates are moot.
+        run(db, "DELETE FROM reservation_series_skips WHERE series_id = ? AND series_date >= ? AND reason != 'released'", id, from);
         run(db, 'UPDATE reservation_series SET end_date = ?, updated_at = ? WHERE id = ?', addDateKeyDays(from, -1), nowIso, id);
         result.bookedThrough = lastBookedDate(db, id, nowIso, tz);
-        return { holder: { id: row.user_id, name: row.user_name }, result, dto: preview ? null : seriesDto(db, loadSeries(db, id), actor, nowIso, tz) };
+        // The dates that are gone may have been the ones somebody asked for: that claim is confirmed in this same transaction.
+        const settled = settleClaims(db, nowIso);
+        return { holder: { id: row.user_id, name: row.user_name }, result, settled, dto: preview ? null : seriesDto(db, loadSeries(db, id), actor, nowIso, tz) };
       });
       if (preview) return { result: out.result };
       ctx.log({ event: 'series.stopped', id, by: actor.id, from, removed: out.result.removed, detached: out.result.detached, kept: out.result.kept.length });
       notifier?.emit('series.changed', () => ({ actor, series: { id }, holder: out.holder, change: 'stopped' as const, from }));
+      announceSettled(ctx, notifier, actor, out.settled);
       return { series: out.dto, result: out.result };
     });
   });

@@ -149,6 +149,35 @@ test('the feed lists every confirmed reservation in the window and the person\'s
   });
 });
 
+test('a claim on a standing reservation: the person who asked has it as TENTATIVE, nobody else lists it, and approving swaps the occurrence for it', async () => {
+  await withHousehold({}, async (h) => {
+    const start = iso(h, 2 * DAY);
+    const end = iso(h, 2 * DAY + 2 * HOUR);
+    const series = (await h.ben.post('/api/series', { weekdays: [0, 1, 2, 3, 4, 5, 6], intervalWeeks: 1, startTime: '09:00', endTime: '11:00', firstDate: '2026-06-15' })).body.series.id as number;
+    const occurrence = many<{ id: number; start_utc: string; end_utc: string }>(h.t.db, 'SELECT id, start_utc, end_utc FROM reservations WHERE series_id = ? AND start_utc > ? ORDER BY start_utc LIMIT 1', series, iso(h, DAY))[0]!;
+    const claim = (await h.anna.post('/api/reservations', { start: occurrence.start_utc, end: occurrence.end_utc, claim: true })).body.reservation.id as number;
+    assert.ok(claim > 0 && start < end);
+    const anon = h.t.client();
+    const uids = async (client: Client): Promise<Map<string, string>> => {
+      const { path } = await feedOf(client);
+      return new Map(parseIcs((await anon.get(path)).text).events.map((e) => [valueOf(e, 'UID'), valueOf(e, 'STATUS')]));
+    };
+    const uid = (id: number): string => `reservation-${id}@gedeelde-auto`;
+    const anna = await uids(h.anna);
+    assert.equal(anna.get(uid(claim)), 'TENTATIVE', 'her own waiting claim, like a waiting suggestion');
+    assert.equal(anna.get(uid(occurrence.id)), 'CONFIRMED', 'the occurrence is still Ben\'s, and shown to everybody');
+    assert.equal((await uids(h.ben)).has(uid(claim)), false, 'the holder\'s feed does not list the claim: it is in the Inbox');
+    assert.equal((await uids(h.carla)).has(uid(claim)), false);
+
+    assert.equal((await h.ben.post(`/api/reservations/${claim}/approve`, {})).status, 200);
+    for (const who of [h.anna, h.ben, h.carla]) {
+      const feed = await uids(who);
+      assert.equal(feed.get(uid(claim)), 'CONFIRMED', 'the claim is an ordinary confirmed reservation now');
+      assert.equal(feed.has(uid(occurrence.id)), false, 'the released occurrence left with its row');
+    }
+  });
+});
+
 test('approving, declining and cancelling change the feed as they should, and LAST-MODIFIED follows the record', async () => {
   await withHousehold({}, async (h) => {
     const suggestion = (await h.ben.post('/api/reservations', { userId: h.anna.id, start: iso(h, DAY), end: iso(h, DAY + 2 * HOUR) })).body.reservation.id as number;

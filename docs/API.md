@@ -369,6 +369,48 @@ Subscribe from web*). The link looks like `https://YOUR-DOMAIN/api/calendar/<43 
 - **The secret stays out of logs.** The app logs the path as `/api/calendar/[redacted]`, and the Caddyfile
   redacts it in anything Caddy writes (Caddy writes no access log today; its error log names request addresses).
 
+## Claims on a standing reservation (the app's own API, not the token API)
+
+The routes below belong to the cookie API that the app itself uses. A token cannot call them, and `/api/v1/reservations`
+shows no claim data: the keys `claim` and `claimsOn` are never in its answers.
+
+**Offer.** `POST /api/reservations` for the caller's own slot answers `409 overlap` as it always did. When every
+confirmed reservation in the way is an unstarted occurrence of standing reservations of exactly one other person, and
+none of them has a drive (a draft included) linked to it, the error also carries `claimable`:
+
+```text
+{ "error": { "code": "overlap", "message": "…", "conflict": { "…": "as before" },
+  "claimable": { "holder": { "id": 2, "name": "Ben" },
+                 "occurrences": [ { "id": 41, "seriesId": 7, "date": "2026-06-18", "start": "2026-06-18T07:00:00.000Z", "end": "2026-06-18T09:00:00.000Z" } ] } } }
+```
+
+Every other collision (a one-off reservation, dates of two people, the caller's own series, a started date, a date with a
+drive) is the unchanged `409` without `claimable`.
+
+**Ask.** The same request with `"claim": true` makes a pending reservation of the caller, linked to the holder, and answers
+`201`. The server decides again; `claim: true` on a slot that is not claimable is the plain `409`, and on a free slot it
+is an ordinary reservation. A start in the past is `422`, and `claim` together with another person's `userId` is `422`
+(`fields.claim: claim_only_self`). More than 5 open claims is `409 claim_limit` (with `limit`), and an open claim of the
+caller at an overlapping time is `409 claim_duplicate`.
+
+**Answer.** `POST /api/reservations/:id/approve` and `/decline` work on a claim for the holder, and for an admin only
+while the holder is no longer active; never for the person who asked (`403`). Approving re-checks everything in one
+transaction and, when something changed, answers `409 claim_no_longer_possible` with `reason` (`started`, `linked`,
+`one_off`, `other_holder`, `several_holders`, `requester_inactive`) and changes nothing. Otherwise it deletes each touched
+occurrence, records its date as released and confirms the claim. `DELETE /api/reservations/:id` withdraws a pending claim
+(the person who asked, or an admin). `PATCH` on a pending claim is `409 claim_not_editable`.
+
+**Fields.** A claim reservation has `claim: { holder: { id, name, active }, state, touches, possible }`: `state` is
+`open`, `confirmed`, `declined` or `expired` (derived: a pending claim whose start has passed is `expired`), `touches` lists the
+holder's occurrences that approving would release (only while open), `possible` says whether approving could still
+work. An occurrence of the holder's series shows `claimsOn: [ { id, requester: { id, name }, start, end } ]` to the holder
+and to admins while claims on it are open. `GET /api/inbox` adds `claimsIn` (claims on the caller's series that wait for
+an answer) and `claimsOut` (the caller's open or declined claims) and counts `claimsIn` in `incomingCount`; `incoming`
+and `outgoing` are what they were. Nobody but the person who asked, the holder and admins can read a pending claim.
+
+**Released dates.** `GET /api/admin/released` (admins only) lists, inside the six-month window, which date of which
+standing reservation was released, whose it was, who released it and when (the 200 most recent, newest date first). A released date is never booked again.
+
 ## Not verified
 
 Real calendar apps (Google, Apple, Outlook: the refresh behaviour above is documented knowledge, not something

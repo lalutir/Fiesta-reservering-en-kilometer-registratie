@@ -1,6 +1,6 @@
 import { del, get, post } from '../api.js';
 import { VIEWS, calendarHash, clampKey, keyLabel, keysBetween, monthGrid, monthLabel, parseCalendar, reservationDays, stepTarget, viewRange, windowKeys } from '../calendar.js';
-import { actionBar, fmtRange, groupByDay, h, kmOwnerLabel, localDateKey, setBusy } from '../dom.js';
+import { actionBar, claimDates, fmtRange, groupByDay, h, isClaimOnMine, kmOwnerLabel, localDateKey, setBusy } from '../dom.js';
 import { icon } from '../icons.js';
 import { S, errorText } from '../strings.js';
 import { button, confirmSheet, emptyState, linkButton, segmented } from '../ui.js';
@@ -51,6 +51,41 @@ export function kmAction(r, meId, isAdmin, nowIso) {
 }
 
 /**
+ * What a card says about an aanvraag (a pending reservation that asks the holder of a vaste reservering for the time), and
+ * about the aanvragen on a date of a vaste reservering. Who is looking decides the words: the holder hears the consequence,
+ * the person who asked hears what they wait for, an admin sees who asked whom.
+ * @param {import('../api.js').Reservation} r
+ * @param {number} meId
+ * @param {string} tz
+ * @returns {{ heading: string | null, lines: Array<{ text: string, tone?: string }>, links: Array<{ text: string, href: string | null }> }}
+ */
+export function claimParts(r, meId, tz) {
+  /** @type {Array<{ text: string, tone?: string }>} */
+  const lines = [];
+  let heading = null;
+  const claim = r.claim;
+  if (claim) {
+    const asked = r.userId === meId;
+    const holds = claim.holder.id === meId && !asked;
+    if (claim.state === 'confirmed') lines.push({ text: S.agenda.claimTakenOver(claim.holder.name) });
+    else if (claim.state === 'declined' && asked) lines.push({ text: S.agenda.claimDeclined(claim.holder.name) });
+    else if (claim.state === 'open') {
+      if (holds) {
+        heading = S.agenda.claimBy(r.userName);
+        lines.push({ text: claim.touches.length > 0 ? S.agenda.claimConsequence(claimDates(claim.touches, tz)) : S.agenda.claimNothingTouched, tone: 'consequence' });
+      } else if (asked) lines.push({ text: S.agenda.claimWaiting(claim.holder.name) });
+      else {
+        lines.push({ text: S.agenda.claimBetween(r.userName, claim.holder.name) });
+        if (!claim.holder.active) lines.push({ text: S.admin.reservations.claimInactive(claim.holder.name) });
+      }
+      if (!claim.possible) lines.push({ text: S.agenda.claimGone, tone: 'warn' });
+    }
+  }
+  const links = (r.claimsOn ?? []).map((c) => ({ text: S.agenda.claimOnLine(c.requester.name), href: r.userId === meId ? '#/inbox' : null }));
+  return { heading, lines, links };
+}
+
+/**
  * One reservation as a card with the actions the server says are allowed.
  * @param {import('../api.js').App} app
  * @param {import('../api.js').Reservation} r
@@ -81,7 +116,9 @@ export function reservationCard(app, r, past) {
     if (bar?.isConnected) setBusy(bar, false);
   };
 
-  const who = mine ? S.meHead : r.userName;
+  const claimInfo = claimParts(r, app.session.user.id, app.tz);
+  const isClaim = Boolean(r.claim);
+  const who = claimInfo.heading ?? (mine ? S.meHead : r.userName);
   const subtitle = r.suggestion
     ? iCreated
       ? S.agenda.suggestedFor(r.userName)
@@ -97,18 +134,36 @@ export function reservationCard(app, r, past) {
     h('div', { class: 'when', text: fmtRange(r.start, r.end, app.tz) }),
     r.series ? h('div', { class: 'series-mark' }, [icon('repeat'), h('span', { text: r.series.edited ? S.agenda.standingEdited : S.agenda.standing })]) : null,
     subtitle ? h('div', { class: 'sub', text: subtitle }) : null,
+    claimInfo.lines.map((l) => h('div', { class: `claim-line${l.tone ? ` ${l.tone}` : ''}`, text: l.text })),
+    claimInfo.links.map((l) => (l.href ? h('a', { class: 'claim-line claim-on', href: l.href, text: l.text }) : h('div', { class: 'claim-line claim-on', text: l.text }))),
     r.note ? h('div', { class: 'note', text: r.note }) : null,
     km.line ? h('div', { class: `km-line ${km.state}`, text: km.line }) : null,
     h('div', { class: 'actions' }, [
-      r.can.approve ? button({ label: S.agenda.approve, variant: 'primary', onclick: (/** @type {Event} */ e) => void act(actionBar(e), () => post(`/api/reservations/${r.id}/approve`), S.agenda.approved) }) : null,
+      r.can.approve
+        ? button({
+            label: isClaim ? S.agenda.claimApprove : S.agenda.approve,
+            variant: 'primary',
+            onclick: async (/** @type {Event} */ e) => {
+              const bar = actionBar(e);
+              // Agreeing to an aanvraag takes a date away from a vaste reservering: say which, and ask first.
+              if (r.claim) {
+                const { holder, touches } = r.claim;
+                const dates = claimDates(touches, app.tz);
+                const says = touches.length === 0 ? S.agenda.claimNothingTouched : holder.id === app.session.user.id ? S.agenda.claimConsequence(dates) : S.agenda.claimConsequenceFor(holder.name, dates);
+                if (!(await confirmSheet(S.agenda.confirmApproveClaim(r.userName, says), { confirmLabel: S.agenda.claimApprove, danger: false }))) return;
+              }
+              void act(bar, () => post(`/api/reservations/${r.id}/approve`), isClaim ? S.agenda.claimApproved : S.agenda.approved);
+            },
+          })
+        : null,
       r.can.decline
         ? button({
             label: S.agenda.decline,
             onclick: async (/** @type {Event} */ e) => {
               const bar = actionBar(e);
               // Declining tells the other person, cannot be undone and sits right next to Approve: ask first.
-              if (!(await confirmSheet(S.agenda.confirmDecline, { confirmLabel: S.agenda.decline }))) return;
-              void act(bar, () => post(`/api/reservations/${r.id}/decline`), S.agenda.declined);
+              if (!(await confirmSheet(isClaim ? S.agenda.confirmDeclineClaim : S.agenda.confirmDecline, { confirmLabel: S.agenda.decline }))) return;
+              void act(bar, () => post(`/api/reservations/${r.id}/decline`), isClaim ? S.agenda.claimDeclinedDone : S.agenda.declined);
             },
           })
         : null,
@@ -124,14 +179,14 @@ export function reservationCard(app, r, past) {
             variant: 'danger',
             onclick: async (/** @type {Event} */ e) => {
               const bar = actionBar(e);
-              const cancel = () => void act(bar, () => del(`/api/reservations/${r.id}`), withdrawing ? S.agenda.withdrawn : S.agenda.cancelled);
+              const cancel = () => void act(bar, () => del(`/api/reservations/${r.id}`), withdrawing ? (isClaim ? S.agenda.claimWithdrawn : S.agenda.withdrawn) : S.agenda.cancelled);
               // A date of a vaste reservering: the scope sheet is the question ("Alleen deze" skips this date for good, "Serie stoppen vanaf hier" ends the rest).
               if (r.series) {
                 openScopeSheet(app, r, 'cancel', cancel);
                 return;
               }
               // Cancelling takes the reservation away from everybody: a sheet with the action's own name on the yes button.
-              if (!(await confirmSheet(withdrawing ? S.agenda.confirmWithdraw : S.agenda.confirmCancel, { confirmLabel: withdrawing ? S.agenda.withdraw : S.agenda.cancelReservation }))) return;
+              if (!(await confirmSheet(withdrawing ? (isClaim ? S.agenda.confirmWithdrawClaim : S.agenda.confirmWithdraw) : S.agenda.confirmCancel, { confirmLabel: withdrawing ? S.agenda.withdraw : S.agenda.cancelReservation }))) return;
               cancel();
             },
           })
@@ -306,8 +361,10 @@ function monthView(app, state, items, win, today) {
 export async function render(app, route) {
   /** @type {{ items: import('../api.js').Reservation[] }} */
   const { items: all } = await get('/api/reservations');
-  // Declined and expired suggestions live in the inbox, not in the agenda.
-  const items = all.filter((r) => r.status === 'confirmed' || r.status === 'pending');
+  // Declined and expired suggestions live in the inbox, not in the agenda, and so do the aanvragen for my own vaste reserveringen:
+  // they show as a line on the date they ask for.
+  const meId = app.session.user.id;
+  const items = all.filter((r) => (r.status === 'confirmed' || r.status === 'pending') && !isClaimOnMine(r, meId));
   const nowIso = new Date().toISOString();
   const win = windowKeys(nowIso, app.tz, app.session.windowMonths);
   const today = localDateKey(nowIso, app.tz);

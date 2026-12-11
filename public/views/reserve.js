@@ -1,5 +1,5 @@
 import { get, patch, post } from '../api.js';
-import { dateTimeField, driverSelect, field, focusFirstInvalid, h, nextFullHour, readRange, saveErrorText, showFieldErrors } from '../dom.js';
+import { claimDates, dateTimeField, driverSelect, field, focusFirstInvalid, h, nextFullHour, readRange, saveErrorText, showFieldErrors } from '../dom.js';
 import { persistForm, restoredLine } from '../drafts.js';
 import { askPreview, livePreview, previewPanel, saveErrorText as seriesErrorText, seriesFields } from '../seriesform.js';
 import { S } from '../strings.js';
@@ -39,6 +39,14 @@ export async function render(app, route) {
   const submit = button({ label: S.reserve.submit, variant: 'primary', block: true, type: 'submit' });
   const hint = h('p', { class: 'hint', text: S.reserve.suggestionHint, hidden: true });
   const formError = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  // When the time is held by a vaste reservering of one other person the server says so, and this panel offers to ask them.
+  const offer = h('div', { class: 'claim-offer', role: 'status', hidden: true });
+  // The offer is about exactly the times and note that were sent. Any change to the form takes it back (and brings the normal
+  // button back), so the person never asks for a time that is no longer the one on the screen.
+  const hideOffer = () => {
+    offer.hidden = true;
+    submit.hidden = false;
+  };
 
   // Wekelijks: the rule fields and what the server says a save would do. Only a new reservation can be weekly.
   const weekly = seriesFields({ tz: app.tz, firstDay: true });
@@ -59,6 +67,7 @@ export async function render(app, route) {
 
   const isOther = () => Number(driver.value) !== me.id;
   const syncLabels = () => {
+    hideOffer();
     const weeklyNow = isWeekly();
     submit.textContent = existing ? S.reserve.saveChanges : weeklyNow ? S.series.form.submit : isOther() ? S.reserve.submitSuggestion : S.reserve.submit;
     hint.hidden = existing !== null || weeklyNow || !isOther();
@@ -71,6 +80,9 @@ export async function render(app, route) {
     else preview.stop();
   };
   driver.addEventListener('change', syncLabels);
+  start.onInput(hideOffer);
+  end.onInput(hideOffer);
+  note.addEventListener('input', hideOffer);
   const modeSwitch = existing
     ? null
     : segmented({
@@ -110,6 +122,47 @@ export async function render(app, route) {
     formError.hidden = !message;
   };
 
+  /**
+   * The 409 carried an offer: show who holds the time and a button that asks them (the same request with claim: true).
+   * The server decides again, so a stale offer only ever ends in the plain "taken" message.
+   * @param {{ holder: { id: number, name: string }, occurrences: Array<{ start: string, end: string }> }} claimable
+   * @param {Record<string, unknown>} body
+   */
+  function showOffer(claimable, body) {
+    const name = claimable.holder.name;
+    const ask = button({
+      label: S.reserve.claimAsk(name),
+      variant: 'primary',
+      block: true,
+      onclick: async () => {
+        ask.disabled = true;
+        try {
+          await post('/api/reservations', { ...body, claim: true });
+          unsent?.clear();
+          app.toast(S.reserve.claimSent(name));
+          app.navigate('#/inbox');
+        } catch (err) {
+          const apiErr = /** @type {import('../api.js').ApiError} */ (err);
+          hideOffer();
+          showFormError(saveErrorText(apiErr, app.tz, S.reserve.overlap));
+          submit.disabled = false;
+          submit.focus();
+        }
+      },
+      // Focus lands here, so the button carries what the panel says: a screen reader reads who holds the time with it.
+      attrs: { 'aria-describedby': 'claim-offer-text' },
+    });
+    offer.replaceChildren(
+      h('strong', { text: S.reserve.claimOfferTitle(name) }),
+      h('p', { id: 'claim-offer-text', text: S.reserve.claimOfferText(name, claimDates(claimable.occurrences, app.tz)) }),
+      ask,
+    );
+    // One main button at a time: while the offer stands, the ask is it ("Reserveren" would only be refused again).
+    submit.hidden = true;
+    offer.hidden = false;
+    ask.focus();
+  }
+
   /** Save a weekly rule: the series is made and the dates that are free are booked at once. */
   async function saveWeekly() {
     const rule = weekly.read(true);
@@ -145,6 +198,7 @@ export async function render(app, route) {
         for (const f of [driverField, start, end, noteField]) f.setError(null);
         weekly.showErrors(null);
         showFormError(null);
+        hideOffer();
         if (isWeekly()) {
           await saveWeekly();
           return;
@@ -164,6 +218,13 @@ export async function render(app, route) {
           app.navigate('#/');
         } catch (err) {
           const apiErr = /** @type {import('../api.js').ApiError} */ (err);
+          // The time is held by a vaste reservering of one other person: offer to ask them, instead of only saying it is taken.
+          const claimable = !existing && !isOther() && apiErr.code === 'overlap' ? apiErr.body['claimable'] : null;
+          if (claimable) {
+            showOffer(claimable, body);
+            submit.disabled = false;
+            return;
+          }
           showFieldErrors({ start, end, note: noteField, userId: driverField }, apiErr);
           showFormError(saveErrorText(apiErr, app.tz, S.reserve.overlap));
           submit.disabled = false;
@@ -181,6 +242,7 @@ export async function render(app, route) {
       noteField.row,
       h('p', { class: 'hint', text: S.reserve.tzNote(app.tz) }),
       formError,
+      offer,
       submit,
     ],
   );

@@ -600,3 +600,27 @@ test('the purge command counts the repaired damage reports it removed, and says 
   ]);
   after.close();
 });
+
+test('a claim on a standing reservation is a reservation: purged by its end like any other (boundary +/- 1 ms), counted as one, with no counter of its own', async () => {
+  const { t, anna, ben, admin } = await createHousehold();
+  try {
+    const claim = (start: string, end: string, status: 'pending' | 'confirmed' | 'declined'): number => {
+      const id = insertReservation(t, { userId: anna.id, createdBy: anna.id, status, start, end });
+      run(t.db, 'UPDATE reservations SET claim_holder_id = ? WHERE id = ?', ben.id, id);
+      return id;
+    };
+    const before = claim(shift(CUTOFF, -HOUR), shift(CUTOFF, -1), 'declined');
+    const atCutoff = claim(shift(CUTOFF, -HOUR), CUTOFF, 'confirmed');
+    const lapsed = claim(shift(CUTOFF, -3 * HOUR), shift(CUTOFF, -2 * HOUR), 'pending');
+    const current = claim(shift(NOW, HOUR), shift(NOW, 2 * HOUR), 'pending');
+    const result = purge(t.db, t.clock.now(), TZ, t.ctx.log);
+    assert.equal(result.reservations, 2, 'the declined one and the lapsed one ended before the cutoff');
+    assert.deepEqual(ids(t, 'reservations'), [atCutoff, current]);
+    assert.ok(![before, lapsed].some((id) => ids(t, 'reservations').includes(id)));
+    // What a purge says about claims is nothing new: there is no counter, no column in the admin counts.
+    assert.ok(!JSON.stringify(result).toLowerCase().includes('claim'));
+    assert.ok(!JSON.stringify((await admin.get('/api/admin/retention')).body).includes('claim'));
+  } finally {
+    await t.close();
+  }
+});

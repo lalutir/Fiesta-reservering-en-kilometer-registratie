@@ -9,7 +9,7 @@ import { at, createHousehold, insertReservation, type Client, type Household, ty
 
 type ActorName = 'anonymous' | 'creator' | 'target' | 'other' | 'admin';
 type ActionName = 'view' | 'edit' | 'cancel' | 'approve' | 'decline';
-type FixtureName = 'ownConfirmed' | 'pendingSuggestion' | 'declinedSuggestion' | 'expiredSuggestion' | 'approvedSuggestion';
+type FixtureName = 'ownConfirmed' | 'pendingSuggestion' | 'declinedSuggestion' | 'expiredSuggestion' | 'approvedSuggestion' | 'openClaim';
 
 const ACTORS: ActorName[] = ['anonymous', 'creator', 'target', 'other', 'admin'];
 const ACTIONS: ActionName[] = ['view', 'edit', 'cancel', 'approve', 'decline'];
@@ -57,6 +57,16 @@ const MATRIX: Record<FixtureName, Record<ActionName, Row>> = {
     approve: [401, 403, 409, 403, 403],
     decline: [401, 403, 409, 403, 403],
   },
+  // Anna asks Ben (the target here) for a slot of his standing reservation: a pending reservation of her own that names
+  // him as the holder. The holder answers, nobody edits it, and the person who asked (or an admin) can take it back. An
+  // admin answers only for a holder who is no longer active (test/claims.test.ts), so here the admin may not.
+  openClaim: {
+    view: [401, 200, 200, 403, 200],
+    edit: [401, 409, 403, 403, 409],
+    cancel: [401, 204, 403, 403, 204],
+    approve: [401, 403, 200, 403, 403],
+    decline: [401, 403, 200, 403, 403],
+  },
 };
 
 function seed(h: Household, fixture: FixtureName): number {
@@ -74,6 +84,11 @@ function seed(h: Household, fixture: FixtureName): number {
       return insertReservation(t, { userId: ben.id, createdBy: anna.id, status: 'pending', start: at(t.clock, -3), end: at(t.clock, -1) });
     case 'approvedSuggestion':
       return insertReservation(t, { userId: ben.id, createdBy: anna.id, status: 'confirmed', ...future });
+    case 'openClaim': {
+      const id = insertReservation(t, { userId: anna.id, createdBy: anna.id, status: 'pending', ...future });
+      run(t.db, 'UPDATE reservations SET claim_holder_id = ? WHERE id = ?', ben.id, id);
+      return id;
+    }
   }
 }
 

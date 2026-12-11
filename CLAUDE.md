@@ -1741,6 +1741,118 @@ Defaults taken (none scope-changing; no one was asked):
 - Audit directory: `.claude/runs/standing-repeating-reservations` (git-excluded). Base commit `f13c3142b30b110844ef820f263deb93973e50e6`.
 <!-- implement:run:standing-repeating-reservations:end -->
 
+<!-- implement:run:claim-slot-held-by-standing-reservation:start -->
+### Claims on a slot held by a standing reservation: ask the holder, approve or decline, auto-confirm when the slot frees (claim-slot-held-by-standing-reservation)
+
+Date 2026-12-10. Branch `implement/claim-slot-held-by-standing-reservation`. Base branch `main`, base commit `5c9fca0` (origin/main with PR #21 merged, so no fetch was needed).
+
+### Request
+
+> Let someone else ask for a slot that is held by a standing reservation. This builds on the standing-reservations change (series, occurrences, skip records), so run it after that one is merged. Fetch origin/main first. Today a collision with a confirmed reservation is a hard 409. Keep that for ordinary reservations. The new rule applies only to collisions with occurrences of a standing reservation: someone else may create a suggestion for their own reservation, which the person holding the standing reservation must approve. Flow: 1. A member reserves their own slot and it collides ONLY with occurrences of standing reservations held by one single other person. The 409 overlap answer gains `claimable` (the holder and the occurrences involved), and the reserve form offers "Vraag <naam> om akkoord". Resubmitting with `claim: true` creates a pending reservation of the requester (their own, start in the future) linked to the holder. The server verifies claimability itself and never trusts the flag. If the collision includes any ordinary reservation, two different holders, or the requester's own series, it stays a plain 409 as today. A pending claim blocks nothing, like every pending item. 2. The holder sees it in the Inbox as a clear request: who, when, which of their occurrences it touches, and the consequence in plain words ("Als je akkoord gaat, vervalt je vaste reservering op zondag 14 juni 10:00-18:00"). Approve: in ONE transaction re-check everything. All colliding confirmed reservations must still be occurrences of that holder's series (otherwise 409 with an explanation). Those occurrences are released for that date (a skip record with reason "released", never recreated) and the claim becomes confirmed. Decline: the claim becomes declined. Approval is all or nothing; no shortening or splitting of an occurrence in this change (the holder can shorten their own occurrence first, after which the claim no longer collides). 3. If the collision disappears by itself (the holder cancels or edits that day, or stops or changes the series) and the slot is now free, the pending claim is confirmed automatically in the same transaction as that change, and the requester is told. If it still collides with something else, it stays pending. One central function settles claims and is called from the series and reservation mutation paths. 4. The requester can withdraw a pending claim. A claim lapses when its start passes, like suggestions. At most 5 open claims per requester, and no duplicates for the same slot. If the holder is deactivated, an admin can answer the claim. Notifications (the central notifier, Dutch texts in notify-texts, one row each): claim created goes to the holder (deep link to the Inbox); approved, declined or auto-confirmed goes to the requester; withdrawn goes to the holder. Never to the actor. A claim that touches several occurrences produces one push. API: additive (the claim flag, inbox sections for incoming and outgoing claims, DTO fields for the holder and the claim state). Who may do what elsewhere is unchanged. Retention: claims are reservations and purge like them; skip records follow the series rules. Admin tables show claims and release records. UI (Dutch, the shared design-system components, 320 px, light and dark, accessible): the holder's occurrence cards show "Aanvraag van <naam>" while a claim is pending; the requester's pending claim says "Wacht op akkoord van <naam>"; the Inbox has a section for requests on my standing reservations. Tests: every branch above, including races (approving while the holder edits the occurrence, two claims for the same slot, an ordinary reservation appearing meanwhile), several occurrences, auto-confirm, withdraw, lapse, inactive holder, push recipients and counts, non-claimable collisions unchanged, purge, migration with the pre-migrate backup, backup restore, a smoke check, an e2e journey with two users, and a headless Chromium pass at 390 and 320 px. In the report, state the "released" semantics clearly and list shortening or splitting an occurrence on approval as a follow-up decision.
+
+### What was built
+
+A member whose own slot collides only with unstarted, drive-free occurrences of one other person's standing reservation gets `claimable` in the 409 and can ask the holder with `Vraag <naam> om akkoord`; the same request with `claim: true` (re-verified by the server) creates a pending reservation of theirs that names the holder (`reservations.claim_holder_id`, migration 10). The holder answers in the Inbox: approving re-checks everything in one transaction, deletes the whole touched occurrences, records each date as a skip with reason `released` (never rebooked) and confirms the claim; declining releases nothing. One central `settleClaims` runs inside every transaction that can free a slot and confirms a waiting claim the moment nothing collides. Three notifier rows, the reserve form, Inbox, agenda cards and the admin page cover the rest. Nothing is committed: HEAD equals `main` (`5c9fca0`) and the work sits in the detached worktree; git shows 40 modified tracked files (+1455/-75) and 10 untracked (`src/claim-rules.ts`, `src/claims.ts`, `e2e/claims.spec.ts`, `e2e/household.ts` and six `test/claim*.test.ts`) before this entry.
+
+### Why this approach
+
+- Chosen: minimal (mean score 7.7). One nullable `claim_holder_id` column with a derived claim state, a pure rule module (`claim-rules.ts`) plus a SQL leaf (`claims.ts`, the `series-rule`/`series` split) and one `settleClaims` called inside every freeing transaction. Fewest tables, files and moving parts for every criterion.
+- Rejected: idiomatic (same column, but one grab-bag module mixing rule and SQL, no settle contract). Derived claims (six settle call sites plus a tick safety net, which would hide a missed call site instead of failing a test).
+- Rejected: creating member B's series through the admin API in the e2e (`POST /api/series` is caller-only), so B signs in through a second browser context. Widening `watch()` in `e2e/fixtures.ts` (a separate default-off `forgiveClaimOffers` helper instead).
+- Rejected: a 200 offer-probe endpoint (duplicates the rule; the 409 with `claimable` is the contract). A required `listReservations` option (an optional `claimsForHolder`, default off, fails closed). Reusing the suggestion rows of the notifier (wrong audiences).
+- Rejected: shortening or splitting an occurrence on approval (a non-goal; follow-up decision below).
+
+### How it works
+
+Start with the top comments of `src/claim-rules.ts` (pure `evaluateClaim`) and `src/claims.ts` (SQL), then migration 10 in `src/db.ts`, then `public/views/reserve.js` and `inbox.js`.
+
+- A claim is a pending reservation (`user_id` = `created_by` = the requester) with `claim_holder_id`; a CHECK keeps it honest (not the requester, made by the requester, never part of a series) and a partial index serves the holder's list. State (open, confirmed, declined, expired) is derived from status and start; the column stays after the answer (`Overgenomen van <naam>`); touched occurrences are worked out from the times on every read.
+- Offer: `confirmedOverlaps` reads all confirmed colliders (not just the first); claimable when every one is an unstarted occurrence with no drive linked (a draft counts), all of one other person (who may hold several series). Otherwise the plain 409. `claim: true` is re-verified in the transaction and only for the caller's own slot (`claim_only_self` 422, past start 422); `claim_limit` 409 at 5 open (`CLAIM_LIMITS` beside `SERIES_LIMITS`), `claim_duplicate` 409 for an overlapping open claim of the same person, `claim_not_editable` 409 on PATCH.
+- Answer: `approve` and `decline` reuse the existing routes with their own rule: the holder only, an admin only while the holder is inactive, never the requester (403). Approve runs in one `BEGIN IMMEDIATE`: pending, not lapsed, requester active, every collider still an unstarted drive-free occurrence of THAT holder, else 409 `claim_no_longer_possible` with a reason and nothing changes. Then each occurrence is deleted and its date written as a skip, reason `released`, `by_user_id` = the approver.
+- Released semantics: the WHOLE occurrence goes (a request for two hours of a six-hour date takes all six). A released date is never booked again: top-up and later top-ups skip it, and series edit-from-date and stop delete only skips whose reason is not `released`.
+- Settle: `settleClaims(db, nowIso)` opens no transaction; it runs inside cancel and edit of a confirmed reservation, series edit-from-date and stop, user deactivation and approval, oldest first (created, then id), so one freed slot confirms one claim; a series preview rolls it back. A test scans `src/` and fails when a writer of reservations has no settle call.
+- Visibility and API: holder, requester and admins see a pending claim. Reservation DTO gains `claim {holder, state, touches, possible}` and, for the holder and admins, `claimsOn` on occurrences; `GET /api/inbox` gains `claimsIn` and `claimsOut` and counts `claimsIn` in `incomingCount`; admins get `GET /api/admin/released`. `/api/v1` strips both keys and the ICS feed is unchanged.
+- Notify: `claim.created` (holder, `/#/inbox`, one push however many dates), `claim.answered` (requester: approved, declined, confirmed), `claim.withdrawn` (holder, and the requester when an admin withdrew); tag `reservation-<id>`, texts only in `src/notify-texts.ts`, never the actor.
+- Existing data at first deploy: migration 10 is additive (one column, one index), writes `backups/pre-migrate-v9.db` first and back-fills nothing; every existing reservation keeps `claim_holder_id` NULL. Claims purge like reservations and `src/retention.ts` is unchanged. Cache `car-static-v13`.
+
+### Files
+
+| Path | Change | Purpose |
+| --- | --- | --- |
+| `src/claim-rules.ts`, `src/claims.ts` | added | Pure rule and verdicts (90 lines); SQL, approve, settle, limits, admin list (270 lines) |
+| `src/db.ts`, `reservations.ts`, `series.ts`, `series-rule.ts`, `users.ts` | modified | Migration 10; offer, `claim: true`, permissions, DTO, inbox lists; settle calls, `released` kept; `CLAIM_LIMITS`; deactivation settles |
+| `src/notify.ts`, `notify-texts.ts`, `v1.ts`, `app.ts` | modified | Three event rows and Dutch texts; token API strip; route registration |
+| `public/views/reserve.js`, `agenda.js`, `inbox.js`, `admin/admin.js` | modified | Offer panel; claim cards; Inbox sections; admin claims and released dates |
+| `public/dom.js`, `api.js`, `strings.js`, `style.css`, `sw.js` | modified | Helpers `claimDates` and `isClaimOnMine`, typedefs, Dutch texts, styles, cache `car-static-v13` |
+| `scripts/smoke.mjs` | modified | Check 31: offer, claim, push, approve, release (31 checks in all) |
+| `e2e/claims.spec.ts`, `e2e/household.ts` | added | Two-user journey at 390 and 320 px; second member in a second browser context |
+| `e2e/fixtures.ts`, `session.ts`, `guard.spec.ts`, `touch-targets.spec.ts` | modified | Default-off `forgiveClaimOffers` with 4 self-tests; `signIn`; 44 px test |
+| `test/claim-rules`, `claims`, `claims-view`, `claims-docs`, `claims-edge`, `claims-property` `.test.ts` | added | 8, 42, 17, 5, 6 and 2 declarations (line pattern) |
+| 13 existing `test/*.ts` files | modified | `notify`, `authz-matrix`, `db`, `maintenance`, `retention`, `v1`, `calendar-feed`, `pwa`, `dutch`, `admin`, `admin-actions`, `series-admin`, `fake-dom`: new cases and pins that moved |
+| `README.md`, `docs/API.md`, `DEPLOYMENT.md`, `GLOSSARY.md`, `CLAUDE.md` | modified | Feature, API contract, schema v10 and upgrade, 3 glossary rows; this entry |
+
+`package.json`, the lock file, `Dockerfile`, compose, `Caddyfile`, `.github`, `.env.example`, `src/config.ts` and `src/retention.ts` are unchanged (not in `git status`).
+
+### How to run and test
+
+Windows, Node 22.23.1; test stage, final tree, all exit 0. This documentation step ran no test command, only git checks.
+
+- `npm run check` (typecheck of server, tests, scripts, e2e and client; lint; `npm test`; build; `npm run smoke`): `npm test` 1883 of 1883, 0 skipped, 0 todo (1743 on `main`; 1872 after build, 1873 UI, 1875 backend and simplify, 1883 test stage); smoke 31 of 31.
+- `npm test` also under `TZ=UTC`, `TZ=PST8PDT` and on a CRLF copy of the whole tree (217 text files): 1883 of 1883 each. `npm run e2e` (installed Chromium via `E2E_CHROMIUM_PATH`): 104 passed at 390 and 320 px (92 before), including the two-user journey, the 44 px test and the strict guard.
+- Mutation checks, files restored and SHA-256 compared: 13 in build, all killed in the end (two permission-rule survivors led to two tests); 2 killed in the UI pass; 12 killed in the test stage, plus one (`confirmedOverlaps`) that survived the new edge tests and is killed by an existing test.
+- Headless Chromium: build stage 28 screenshots at 390 and 320 px, light and dark (git-excluded); UI pass with keyboard, bounding boxes and contrast at 390 and 320 px.
+
+### Specialist passes
+
+| Concern | Skill used | Built-in rubric instead | Effect |
+| --- | --- | --- | --- |
+| UI and UX | frontend-design:frontend-design | No | 7 fixes: a stale offer asked for the first attempt's times (now withdrawn on any edit); ask button hidden behind the tab bar; two equal primary buttons; `aria-describedby`; consequence line at full strength; Inbox order; microcopy; 1 test, e2e clearance check |
+| Backend | engineering-skills:senior-backend | No | 2 fixes with tests: `possible` was true for a claim of a deactivated requester (approve gives 409); an auto-confirmed claim left no log (now one `claim.settled` line, ids only); 1873 to 1875 |
+| Data | engineering-advanced-skills:database-designer | No | No schema or source change; one DEPLOYMENT sentence corrected. v9 file with 20,052 reservations upgrades in 82 ms, integrity and foreign keys clean; 20 seeds x 90 steps over HTTP, 0 invariant violations |
+| Security | security-review | No | No finding at confidence 8 or higher; no change; read directly, filtering inline |
+| Simplicity | simplify | No | Nine behaviour-neutral cleanups (`claim-rules.ts`, `claims.ts`, `reservations.ts`, `agenda.js`, one test, `e2e/fixtures.ts`); single inline pass |
+
+No DevOps or Performance specialist ran (no ledger entry; no Docker, Caddy or CI change).
+
+### Verification
+
+Verified (ran and saw pass): the commands above; every acceptance criterion maps to at least one test (mapping in the test stage's write-up); 800 steps of a seeded property test over the real HTTP app show no overlap of confirmed rows, no row on a released date, no open claim of an active person on a free slot, valid claim shape and clean foreign keys, with a self-test that tampered state is detected; a v9 file with rows and a standing reservation upgrades to v10 with one `pre-migrate-v9.db`, a failing v10 rolls back, a v9 backup restores; no `.skip(`, `.only(` or `.todo(` in `test/` or `e2e/`.
+
+NOT verified: real push delivery of the three new notifications, real phones, an installed PWA picking up `car-static-v13`, iOS Safari, Firefox, WebKit, screen readers; axe, Lighthouse or the `a11y-audit` skill; Docker, `docker compose up`, Caddy, a droplet, GitHub Actions on this branch (nothing is pushed); the live v9 database and a full disk during the pre-migration copy; a true two-process race (the race tests run in one process and prove the transaction logic only). Test confidence: high for what the commands cover; not for the items above.
+
+### Review
+
+One round, three lenses (correctness, maintainability, risk; `engineering-skills:code-reviewer`): 22 findings, 0 confirmed, no review fix recorded.
+
+Remaining notes (not fixed): approving one claim can silently confirm another waiting claim on the same date, and the docs list "another request on the same time is approved" as a way a claim confirms itself; a free slot is returned as a failed verdict; a stale open app shows the holder a claim as a plain pending reservation with an Approve button and no consequence sheet; one claim can touch many dates and the confirm sheet lists them in one sentence; the settle order (created, then id) and a push-less delete of a lapsed or declined claim are not pinned by a test; a reactivated requester's claim is not settled again until the next trigger; the 409 offer is also built for a start in the past; the holder's `GET /api/reservations` lists claims the Inbox hides; the README layout line is stale, `CLAIM_LIMITS` sits in `series-rule.ts` and the claim pushes are missing from the README push list; dead and duplicated code in `claims.ts` (a third copy of the skip upsert), copied test helpers and two assertions that cannot fail; `API.md` omits the approve 409 reason `own`.
+
+### Assumptions and open questions
+
+Defaults taken for six open questions (none scope-changing; no one was asked):
+- After one claim for a slot is confirmed, a competing pending claim stays pending, shows as no longer possible, its approval returns 409 and the holder can decline it; no auto-decline, no push.
+- `incomingCount` (tab badge, Start, Meer) counts claims waiting for the holder; an admin answers only while the holder is deactivated; release records are a read-only admin list from a new `GET /api/admin/released`.
+- A started or drive-linked occurrence (a draft included) is never claimable. The browser guard stays strict: only a self-tested, default-off helper forgives the one designed 409.
+- Also assumed: `claim: true` only for the requester's own slot; one holder may own several series and one claim may touch several; an individually edited occurrence can be released; a pending claim is withdrawn and asked again, not edited; a lapsed claim gives no push; the requester's pending claim shows as tentative in their own calendar feed.
+- Follow-up decisions for the owner: shortening or splitting an occurrence on approval (not built; the holder can shorten their own occurrence first), auto-declining competing claims, settling again when a deactivated requester is reactivated, per-category notification settings.
+
+### Honesty flags
+
+- Restarts 0, degraded stages none, debug attempts 0, ledger caveats none; the test stage ran once and the review one round.
+- Ledger and git disagree on the checkout: the ledger names branch `implement/claim-slot-held-by-standing-reservation`, which is checked out clean in the main checkout at `5c9fca0` with no commits, while all changes are uncommitted in the worktree `.claude/worktrees/claim-slot-held-by-standing-reservation` on a detached HEAD at the same commit. This entry is written there. Nothing is committed or pushed; do not remove the worktree before the work is committed.
+- The backend half (migration 10, rules, routes, notifier) was already in the tree from an earlier unrecorded build pass; the build stage audited, kept and completed it.
+- Tests: git shows 80 declarations in the six new files (the ledger names 8, 40, 16, 5, 6 and 2; the backend and UI passes added 2 and 1), and the suite grew by 140, so about 60 sit in modified files, not itemised. New tests mostly passed first time; mutation checks, not a red run on the untouched tree, show they can fail. The first run of `claims-property.test.ts` failed on its own wrong threshold and was fixed; the ledger lists no failures.
+- Existing tests changed only as pins tied to the change: schema 9 to 10, cache name and deleted-cache list in `test/pwa.test.ts`, a new authz-matrix row, the push-text group list in `test/dutch.test.ts`, fixtures. Nothing skipped or loosened.
+- The test stage attempted `tdd-guide`, `senior-qa` and `api-test-suite-builder`, ran none (poor fit for `node:test` over `node:http`) and used the built-in rubric. The backend pass applied its skill's checklists by hand (its scripts target other stacks). Security got an empty diff from the skill and read files directly; simplify was one inline pass (Agent tool unavailable).
+- The UI pass re-ran only the claims and touch-target specs (18 of 18) and the unit suite; the test stage ran the full e2e on the final tree. The 28 screenshots predate the UI pass; no new screenshots were taken after it.
+- `01-analysis.md` could not be written (the harness refused writes to the shared checkout); the audit directory has no `01-` to `05-` or `09-` files, and the analysis lives in the ledger. Unrequested extras kept: `S.inbox.nothingElseIncoming` (the Inbox no longer says nothing waits under a waiting claim) and the UI fixes above. The Request quote has its line breaks collapsed.
+
+### Reproduce
+
+- Invocation: `/implement Let someone else ask for a slot that is held by a standing reservation. This builds on the standing-reservations change (series, occurrences, skip records), so run it after that one is merged. Fetch origin/main first. [rest of the request text as given by the user]`, flags `gate_plan=false`, `stop_before_ship=false`, `claude_md=true`, `specialists=auto`. Skill `implement` 1.0.0.
+- Limits: totalRestarts 6, build 3, debug 3, review 3, test 3, planRounds 3. Models: inherit for analyse, propose, plan, judge, build, specialist, test, debug, review, verify; `sonnet` for docs and git.
+- Audit directory: `.claude/runs/claim-slot-held-by-standing-reservation` (git-excluded). Base commit `5c9fca05ab8bbf7bb73553013616221f1aa9654e`.
+<!-- implement:run:claim-slot-held-by-standing-reservation:end -->
+
 ## /implement run log: km registration, fuel split, notes and reminders
 
 ### Mandatory km registration with drafts, fuel cost split with payment requests, recommended notes and start/end push reminders (km-registration-fuel-split-notifications)

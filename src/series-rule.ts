@@ -38,6 +38,15 @@ export const SERIES_LIMITS = {
   clashHorizonMonths: 12,
 } as const;
 
+/**
+ * The guard rails of a claim on a slot held by a standing reservation (claims.ts), next to the ones of the series they ask
+ * about. public/strings.js names the number in a sentence and test/claims-docs.test.ts ties that sentence to this constant.
+ */
+export const CLAIM_LIMITS = {
+  /** How many claims a person may have open (waiting for an answer, not started) at the same time. */
+  maxOpenPerRequester: 5,
+} as const;
+
 export interface SeriesRule {
   /** Bit 0 = Monday ... bit 6 = Sunday; 1 to 127. */
   weekdays: number;

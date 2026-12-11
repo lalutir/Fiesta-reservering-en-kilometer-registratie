@@ -91,6 +91,16 @@ export interface Person {
   name: string;
 }
 
+/** A claim on a slot held by a standing reservation (claims.ts), as the notifier needs it: who asked whom, for when, and how many days of the holder it touches. */
+export interface ClaimSnap {
+  id: number;
+  requester: Person;
+  holder: Person;
+  start: string;
+  end: string;
+  occurrences: number;
+}
+
 export type Events = {
   /** A suggestion was made for somebody else. */
   'reservation.suggested': { actor: Actor; reservation: ReservationSnap };
@@ -134,6 +144,15 @@ export type Events = {
   'series.changed': { actor: Actor; series: { id: number }; holder: Person; change: 'edited' | 'stopped'; from: string };
   /** The app booked more dates of a standing reservation and some were already taken. The actor is the system (SYSTEM_ACTOR), so the holder is told. */
   'series.conflict': { actor: Actor; series: { id: number }; holder: Person; dates: string[] };
+  /** Somebody asked the holder of a standing reservation for a slot: the holder is told once for the whole claim, however many days it touches. */
+  'claim.created': { actor: Actor; claim: ClaimSnap };
+  /**
+   * The claim was answered: 'approved' or 'declined' by the holder (or an admin when the holder is inactive), or 'confirmed'
+   * when the slot became free by itself (settleClaims). The requester is told; nobody else.
+   */
+  'claim.answered': { actor: Actor; claim: ClaimSnap; decision: 'approved' | 'declined' | 'confirmed' };
+  /** The claim was withdrawn: the holder is told, and the requester when somebody else (an admin) withdrew it. */
+  'claim.withdrawn': { actor: Actor; claim: ClaimSnap };
 };
 
 /** The one who "did" what no person did (the daily top-up of a standing reservation). Its id matches no user, so nobody is dropped as the actor. */
@@ -415,6 +434,34 @@ const seriesConflict = row<Events['series.conflict'], Audience>({
   tag: (e) => `series-${e.series.id}-conflict`,
 });
 
+// ---- claims on a slot of a standing reservation
+// One tag per claim record (reservation-<id>, like every reservation), so an answer replaces the request on the phone.
+
+const claimCreated = row<Events['claim.created'], Audience>({
+  who: (e) => [{ userId: e.claim.holder.id }],
+  text: (e, _a, env) => T.claimCreated({ requester: e.claim.requester.name, start: e.claim.start, end: e.claim.end, occurrences: e.claim.occurrences, tz: env.tz }),
+  link: () => '/#/inbox',
+  tag: (e) => `reservation-${e.claim.id}`,
+});
+
+const claimAnswered = row<Events['claim.answered'], Audience>({
+  who: (e) => [{ userId: e.claim.requester.id }],
+  text: (e, _a, env) => T.claimAnswered({ actor: e.actor.displayName, holder: e.claim.holder.name, decision: e.decision, start: e.claim.start, end: e.claim.end, tz: env.tz }),
+  link: (e, _a, env) => (e.decision === 'declined' ? '/#/inbox' : agendaDay(e.claim.start, env)),
+  tag: (e) => `reservation-${e.claim.id}`,
+});
+
+const claimWithdrawn = row<Events['claim.withdrawn'], Audience & { audience: 'holder' | 'requester' }>({
+  // The holder, and the requester too when it was somebody else who withdrew it (the engine drops the actor).
+  who: (e) => [
+    { userId: e.claim.holder.id, audience: 'holder' },
+    { userId: e.claim.requester.id, audience: 'requester' },
+  ],
+  text: (e, a, env) => T.claimWithdrawn({ actor: e.actor.displayName, requester: e.claim.requester.name, audience: a.audience, start: e.claim.start, end: e.claim.end, tz: env.tz }),
+  link: () => '/#/inbox',
+  tag: (e) => `reservation-${e.claim.id}`,
+});
+
 /** The table. Each row is the whole definition of one event. */
 export const EVENTS: EventTable<Events> = {
   'reservation.suggested': reservationSuggested,
@@ -429,6 +476,9 @@ export const EVENTS: EventTable<Events> = {
   'damage.created': damageCreated,
   'series.changed': seriesChanged,
   'series.conflict': seriesConflict,
+  'claim.created': claimCreated,
+  'claim.answered': claimAnswered,
+  'claim.withdrawn': claimWithdrawn,
 };
 
 // ------------------------------------------------------------------- the engine
