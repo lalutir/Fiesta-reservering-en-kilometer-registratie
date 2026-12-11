@@ -2164,6 +2164,55 @@ figure.chart {
   color: var(--muted);
 }
 
+/* An aanvraag: a request to the holder of a vaste reservering for a date of theirs. Words carry the meaning, the edge is only a hint. */
+.claim-line {
+  margin: var(--s-1) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.claim-line.warn {
+  color: var(--warn-text);
+}
+/* What agreeing costs the holder is the one line of an aanvraag that decides the answer: full strength and size, not a footnote. */
+.claim-line.consequence {
+  margin-top: var(--s-2);
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+a.claim-on {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem; /* a link on a card is a tap target: 44 px */
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.claim-mark {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.claim-offer {
+  display: grid;
+  gap: var(--s-2);
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warn-text);
+  border-radius: var(--r-2);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+.claim-offer p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The ask takes focus when the offer appears: keep it clear of the fixed bar of places, which would otherwise cover it. */
+.claim-offer .btn {
+  scroll-margin-bottom: calc(var(--tabs-h) + var(--s-4) + env(safe-area-inset-bottom));
+}
+.claim-offer[hidden] {
+  display: none;
+}
+
 /* The screen of vaste reserveringen and the sheet that asks how far a change reaches. */
 .series-card .rule {
   margin: 0;

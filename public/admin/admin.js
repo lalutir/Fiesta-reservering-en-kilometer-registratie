@@ -3,6 +3,7 @@
 // is admin-checked again on the server.
 import { del, get, patch, post, setUnauthorizedHandler } from '../api.js';
 import {
+  claimDates,
   dateTimeField,
   driveBody,
   field,
@@ -360,14 +361,24 @@ async function renderReservations() {
 
   const rows = items.map((r) => [
     r.id,
-    // A date of a vaste reservering says so, with the icon and the word (the table has no column to spare).
-    r.series ? h('span', {}, [r.userName, ' ', h('span', { class: 'series-mark', title: S.admin.reservations.standingLabel }, [icon('repeat'), h('span', { text: r.series.edited ? `${S.admin.reservations.standing}, ${S.agenda.standingEditedShort}` : S.admin.reservations.standing })])]) : r.userName,
+    // An aanvraag says whom it asks and how it stands (and that the admin answers when the holder is no longer active).
+    r.claim
+      ? h('span', {}, [
+          r.userName,
+          ' ',
+          h('span', { class: 'claim-mark', text: S.admin.reservations.claimMark(r.claim.holder.name, S.admin.reservations.claimState[r.claim.state]) }),
+          r.claim.state === 'open' && !r.claim.holder.active ? h('div', { class: 'hint', text: S.admin.reservations.claimInactive(r.claim.holder.name) }) : null,
+        ])
+      : // A date of a vaste reservering says so, with the icon and the word (the table has no column to spare).
+      r.series ? h('span', {}, [r.userName, ' ', h('span', { class: 'series-mark', title: S.admin.reservations.standingLabel }, [icon('repeat'), h('span', { text: r.series.edited ? `${S.admin.reservations.standing}, ${S.agenda.standingEditedShort}` : S.admin.reservations.standing })])]) : r.userName,
     r.suggestion ? r.createdByName : '–',
     h('span', { class: `badge-status ${r.status}`, text: S.status[r.status] }),
     withSort(fmtRange(r.start, r.end, tz), r.start),
     r.status === 'confirmed' ? kmCell(r) : '–',
     text(r.note),
     h('div', { class: 'actions' }, [
+      r.can.approve && r.claim ? claimAnswerButton(r, 'approve') : null,
+      r.can.decline && r.claim ? claimAnswerButton(r, 'decline') : null,
       r.can.edit ? button(S.edit, () => openReservationEditor(r)) : null,
       stopSeriesButton(r),
       r.can.cancel
@@ -379,11 +390,53 @@ async function renderReservations() {
     ]),
   ]);
 
+  // The dates that were given away to somebody who asked for them: the audit trail of a release. A server without the route
+  // (or a failure) leaves the section out; it never stops the table.
+  /** @type {{ items: Array<{ seriesId: number, date: string, holder: { id: number, name: string }, by: { id: number, name: string } | null, at: string }> }} */
+  const released = await get('/api/admin/released').catch(() => ({ items: [] }));
+
   return h('div', {}, [
     filters,
     items.length === 0
       ? emptyState({ text: S.admin.reservations.none })
       : table(S.admin.tabs.reservations, ['#', S.admin.reservations.driver, S.admin.reservations.createdBy, S.admin.reservations.status, S.admin.reservations.when, S.admin.usage.kmColumn, S.admin.reservations.note, ''], rows),
+    releasedSection(released.items),
+  ]);
+}
+
+/**
+ * Approve or decline an aanvraag for a holder who is no longer active (the only time an admin may answer it).
+ * @param {import('../api.js').Reservation} r
+ * @param {'approve' | 'decline'} answer
+ */
+function claimAnswerButton(r, answer) {
+  const T = S.admin.reservations;
+  const claim = /** @type {import('../api.js').ReservationClaim} */ (r.claim);
+  return button(
+    answer === 'approve' ? T.claimApprove : T.claimDecline,
+    async () => {
+      if (answer === 'approve') {
+        const dates = claimDates(claim.touches, tz);
+        const says = claim.touches.length === 0 ? S.agenda.claimNothingTouched : S.agenda.claimConsequenceFor(claim.holder.name, dates);
+        if (!(await confirmSheet(S.agenda.confirmApproveClaim(r.userName, says), { confirmLabel: T.claimApprove, danger: false }))) return;
+      } else if (!(await confirmSheet(S.agenda.confirmDeclineClaim, { confirmLabel: T.claimDecline }))) return;
+      void perform(() => post(`/api/reservations/${r.id}/${answer}`), answer === 'approve' ? S.agenda.claimApproved : S.agenda.claimDeclinedDone);
+    },
+    answer === 'approve' ? 'primary' : undefined,
+  );
+}
+
+/**
+ * Which dates of which vaste reservering were released to somebody else, by whom and when. Nothing is drawn when there is none.
+ * @param {Array<{ seriesId: number, date: string, holder: { id: number, name: string }, by: { id: number, name: string } | null, at: string }>} items
+ */
+function releasedSection(items) {
+  const T = S.admin.reservations.released;
+  if (items.length === 0) return null;
+  return h('section', { class: 'card released' }, [
+    h('h2', { text: T.title }),
+    h('p', { class: 'hint', text: T.intro }),
+    table(T.title, [T.date, T.holder, T.by, T.at], items.map((i) => [withSort(formatDateKey(i.date, 'day'), i.date), i.holder.name, i.by?.name ?? '–', withSort(fmtWhen(i.at, tz), i.at)])),
   ]);
 }
 

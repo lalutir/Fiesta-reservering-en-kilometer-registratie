@@ -22,8 +22,28 @@ import { flushPending } from './undo.js';
  * @property {KmState} kmState registered implies drive is not null
  * @property {ReservationSeries} [series] only on a date of a vaste reservering (a weekly rule)
  * @property {{ edit: boolean, stop: boolean }} [seriesCan] only with `series`: may this person change or stop the series
+ * @property {ReservationClaim} [claim] only on an aanvraag: a reservation of the person who asked that names the holder of a vaste reservering
+ * @property {ClaimOn[]} [claimsOn] only on a date of a vaste reservering, for its holder and for admins: the open aanvragen that touch it
  */
 /** @typedef {'registered' | 'draft' | 'missing'} KmState */
+/** @typedef {{ id: number, seriesId: number, date: string, start: string, end: string }} ClaimTouch a date of the holder that approving would release */
+/**
+ * @typedef {object} ReservationClaim
+ * @property {{ id: number, name: string, active: boolean }} holder
+ * @property {'open' | 'confirmed' | 'declined' | 'expired'} state derived: a pending claim whose start has passed is expired
+ * @property {ClaimTouch[]} touches while open: the holder's dates that approving releases
+ * @property {boolean} possible while open: whether approving could still work
+ */
+/** @typedef {{ id: number, requester: { id: number, name: string }, start: string, end: string }} ClaimOn */
+/**
+ * What GET /api/inbox answers.
+ * @typedef {object} InboxAnswer
+ * @property {Reservation[]} incoming suggestions that wait for my answer
+ * @property {Reservation[]} outgoing suggestions I made
+ * @property {Reservation[]} claimsIn aanvragen for my vaste reserveringen that wait for my answer
+ * @property {Reservation[]} claimsOut my own open and declined aanvragen
+ * @property {number} incomingCount
+ */
 /**
  * The weekly rule of a vaste reservering as the server sends it.
  * @typedef {object} SeriesRule

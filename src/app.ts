@@ -26,6 +26,7 @@ import { createNotifier } from './notify.ts';
 import { registerOdometerRoutes } from './odometer.ts';
 import { createPush, registerPushRoutes } from './push.ts';
 import { createReminders, type Reminders } from './reminders.ts';
+import { registerClaimRoutes } from './claims.ts';
 import { registerReservationRoutes } from './reservations.ts';
 import { registerRetentionRoutes } from './retention.ts';
 import { registerSeriesRoutes } from './series.ts';
@@ -79,7 +80,7 @@ export function createApp(deps: AppDeps): App {
   const push = createPush(ctx);
   // One notifier for everything somebody else enters, changes or removes on a person's behalf (notify.ts).
   const notifier = createNotifier(ctx, push);
-  registerUserRoutes(router, ctx);
+  registerUserRoutes(router, ctx, notifier);
   registerTokenRoutes(router, ctx);
   registerReservationRoutes(router, ctx, notifier);
   registerUsageRoutes(router, ctx, notifier);
@@ -87,6 +88,7 @@ export function createApp(deps: AppDeps): App {
   registerTicketRoutes(router, ctx, notifier);
   registerCarRoutes(router, ctx, notifier);
   registerSeriesRoutes(router, ctx, notifier);
+  registerClaimRoutes(router, ctx);
   registerOdometerRoutes(router, ctx);
   registerStatsRoutes(router, ctx);
   registerV1Routes(router, ctx);

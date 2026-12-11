@@ -555,6 +555,33 @@ test('a backup taken at schema v8 restores, and the app then upgrades it to v9 w
   before.close();
 });
 
+test('a backup taken at schema v9 restores, and the app then upgrades it to v10 with a standing reservation, its occurrence and its skip intact and no claim anywhere', (tctx) => {
+  const e = setup(tctx);
+  e.db.close();
+  // What the release before the claims wrote: a v9 file with a standing reservation, one occurrence and one cancelled date.
+  const v9File = path.join(e.dir, 'old-v9.db');
+  const old = openDb(v9File, MIGRATIONS.slice(0, 9));
+  addUser(old, 'anna');
+  run(old, "INSERT INTO reservation_series (user_id, weekdays, interval_weeks, start_time, end_time, first_date, anchor_date, note, created_at, updated_at) VALUES (1, 64, 1, '10:00', '12:00', '2026-06-21', '2026-06-21', 'sunday', '2026-06-15T09:00:00.000Z', '2026-06-15T09:00:00.000Z')");
+  run(old, "INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, series_id, series_date, created_at, updated_at) VALUES (1, 1, 'confirmed', '2026-06-21T08:00:00.000Z', '2026-06-21T10:00:00.000Z', 'sunday', 1, '2026-06-21', '2026-06-15T09:00:00.000Z', '2026-06-15T09:00:00.000Z')");
+  run(old, "INSERT INTO reservation_series_skips (series_id, series_date, reason, by_user_id, created_at) VALUES (1, '2026-06-28', 'cancelled', 1, '2026-06-15T09:00:00.000Z')");
+  assert.equal(schemaVersion(old), 9);
+  old.close();
+
+  restoreBackup(e.config, v9File, e.clock.now());
+  const upgraded = openDb(dbPath(e.dir));
+  assert.equal(schemaVersion(upgraded), SCHEMA_VERSION);
+  assert.deepEqual(many(upgraded, 'SELECT note, series_id, series_date, claim_holder_id FROM reservations'), [{ note: 'sunday', series_id: 1, series_date: '2026-06-21', claim_holder_id: null }]);
+  assert.deepEqual(many(upgraded, 'SELECT series_date, reason FROM reservation_series_skips'), [{ series_date: '2026-06-28', reason: 'cancelled' }]);
+  const copy = path.join(backupDir(e.dir), 'pre-migrate-v9.db');
+  assert.ok(fs.existsSync(copy), 'the upgrade left its own copy');
+  upgraded.close();
+  const before = openDb(copy, MIGRATIONS.slice(0, 9));
+  assert.equal(schemaVersion(before), 9);
+  assert.ok(!many<{ name: string }>(before, 'PRAGMA table_info(reservations)').some((c) => c.name === 'claim_holder_id'));
+  before.close();
+});
+
 test('a backup holds the token digests and the feed secrets, and a restore brings back the tokens and links it was taken with', (tctx) => {
   const e = setup(tctx);
   addUser(e.db, 'anna');

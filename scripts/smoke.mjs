@@ -758,6 +758,56 @@ try {
       expect(res.status === 204, `delete ${res.status}`);
     });
 
+    await check('an aanvraag: a collision with one person\'s standing reservation is offered as a claim, the request tells only the holder, approving releases the date for good and tells the asker, and a one-off stays a plain 409', async () => {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Amsterdam' }).format(new Date());
+      const [year, month, dayOfMonth] = today.split('-').map(Number);
+      const plus = (days) => new Date(Date.UTC(year, month - 1, dayOfMonth + days)).toISOString().slice(0, 10);
+      const weekday = (days) => (new Date(Date.UTC(year, month - 1, dayOfMonth + days)).getUTCDay() + 6) % 7;
+      const date = plus(9);
+      const rule = { weekdays: [weekday(9)], intervalWeeks: 1, startTime: '03:00', endTime: '04:00', firstDate: date, endDate: date, note: '' };
+      const dates = async (cookieHeader, seriesId) => (await (await call(cookieHeader, 'GET', '/api/reservations')).json()).items.filter((r) => r.series?.id === seriesId);
+
+      // Ben holds a standing reservation. Nobody is told about it.
+      let res = await told('Ben books a standing reservation', () => call(ben.cookie, 'POST', '/api/series', rule), []);
+      expect(res.status === 201, `series ${res.status}`);
+      const seriesId = (await res.json()).series.id;
+      const [occurrence] = await dates(ben.cookie, seriesId);
+      expect(occurrence !== undefined, 'the date is booked');
+      const slot = { start: occurrence.start, end: occurrence.end };
+
+      // Ann asks for the same time: a plain request is a 409 that offers an aanvraag, and nothing is sent.
+      res = await told('Ann is told the time is taken', () => call(ann.cookie, 'POST', '/api/reservations', slot), []);
+      let body = await res.json();
+      expect(res.status === 409 && body.error.code === 'overlap', `plain: ${res.status} ${JSON.stringify(body)}`);
+      expect(body.error.claimable?.holder.id === ben.id && body.error.claimable.occurrences.length === 1 && body.error.claimable.occurrences[0].seriesId === seriesId, `the offer: ${JSON.stringify(body.error.claimable)}`);
+
+      // A one-off of Ben's is a plain 409 without an offer.
+      res = await call(ann.cookie, 'POST', '/api/reservations', { start: iso(70), end: iso(71) });
+      body = await res.json();
+      expect(res.status === 409 && body.error.code === 'overlap' && body.error.claimable === undefined, `a one-off: ${res.status} ${JSON.stringify(body.error)}`);
+
+      // With claim: true it is a pending request: only Ben's two phones ring, and nothing is booked yet.
+      res = await told('Ann asks Ben for the time', () => call(ann.cookie, 'POST', '/api/reservations', { ...slot, claim: true }), devices.ben);
+      expect(res.status === 201, `claim ${res.status}`);
+      const claim = (await res.json()).reservation;
+      expect(claim.status === 'pending' && claim.claim?.holder.id === ben.id, `the claim: ${JSON.stringify(claim.claim)}`);
+      expect((await dates(ben.cookie, seriesId)).length === 1, 'the standing reservation is still booked');
+      const inbox = await (await call(ben.cookie, 'GET', '/api/inbox')).json();
+      expect(inbox.claimsIn?.length === 1 && inbox.claimsIn[0].id === claim.id, `Ben's Inbox has it: ${JSON.stringify(inbox.claimsIn)}`);
+      expect((await call(ann.cookie, 'POST', `/api/reservations/${claim.id}/approve`, {})).status === 403, 'the person who asks cannot answer');
+
+      // Ben approves: Ann is told, the date is gone for good and the time is hers.
+      res = await told('Ben says yes', () => call(ben.cookie, 'POST', `/api/reservations/${claim.id}/approve`, {}), devices.ann);
+      expect(res.status === 200, `approve ${res.status}`);
+      expect((await dates(ben.cookie, seriesId)).length === 0, 'the date of the standing reservation is released');
+      const mine = (await (await call(ann.cookie, 'GET', '/api/reservations')).json()).items.find((r) => r.id === claim.id);
+      expect(mine?.status === 'confirmed' && mine.start === slot.start, `Ann has the time: ${JSON.stringify(mine)}`);
+      // A change of the series books the dates of its rule again, but never a released one.
+      res = await call(ben.cookie, 'PATCH', `/api/series/${seriesId}`, { note: 'changed', from: date });
+      expect(res.status === 200, `change ${res.status}`);
+      expect((await dates(ben.cookie, seriesId)).length === 0, 'a released date is never booked again');
+    });
+
     await check('notifications: only the made-up smoke phones were ever called, nothing failed, and the Account page list is served', async () => {
       const urls = pushes();
       expect(urls.length >= 20, `${urls.length} pushes were recorded`);

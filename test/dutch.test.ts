@@ -337,6 +337,9 @@ function pushCases(): Case[] {
     add(`damageReported ${location}`, T.damageReported({ actor: WHO, location, description: 'Een deuk in de linkerachterdeur, ontstaan op de parkeerplaats. '.repeat(10) }));
   }
   for (const change of ['edited', 'stopped'] as const) add(`seriesChangedByOther ${change}`, T.seriesChangedByOther({ actor: WHO, change, from: '2026-06-22' }));
+  for (const occurrences of [1, 3]) add(`claimCreated ${occurrences}`, T.claimCreated({ requester: WHO, start: A, end: B, occurrences, tz: TZ }));
+  for (const decision of ['approved', 'declined', 'confirmed'] as const) add(`claimAnswered ${decision}`, T.claimAnswered({ actor: WHO, holder: OTHER, decision, start: A, end: B, tz: TZ }));
+  for (const audience of ['holder', 'requester'] as const) add(`claimWithdrawn ${audience}`, T.claimWithdrawn({ actor: WHO, requester: OTHER, audience, start: A, end: B, tz: TZ }));
   for (const count of [1, 3, 40]) {
     add(`seriesConflicts ${count}`, T.seriesConflicts({ dates: Array.from({ length: count }, (_, i) => `2026-07-${String(i % 28 + 1).padStart(2, '0')}`) }));
   }
@@ -560,7 +563,7 @@ test('the Account page tells the real reminder timing and has a line for every f
     tankbeurt: ['fuelCreated', 'fuelInYourName', 'fuelShareChanged', 'fuelMarked', 'fuelSelfPaid'],
     verkeersboete: ['ticket'],
     schade: ['damageReported'],
-    'vaste reserveringen': ['seriesChangedByOther', 'seriesConflicts'],
+    'vaste reserveringen': ['seriesChangedByOther', 'seriesConflicts', 'claimCreated', 'claimAnswered', 'claimWithdrawn'],
     herinnering: ['reminder'],
   };
   const exported = Object.entries(T)

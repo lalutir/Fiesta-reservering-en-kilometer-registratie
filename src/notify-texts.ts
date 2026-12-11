@@ -287,6 +287,30 @@ export function seriesChangedByOther(p: { actor: string; change: 'edited' | 'sto
     : { title: `${short(p.actor)} wijzigde je vaste reservering`, body: `De wijziging geldt vanaf ${date}. Bekijk de nieuwe dagen en tijden bij Vaste reserveringen.` };
 }
 
+// ------------------------------------------------------------------ claims on a slot of a standing reservation
+
+/** Somebody asks the holder of a standing reservation for a slot: one message per aanvraag, however many days of the holder it touches. */
+export function claimCreated(p: { requester: string; start: string; end: string; occurrences: number; tz: string }): Text {
+  const slot = range(p.start, p.end, p.tz);
+  const cost = p.occurrences === 1 ? 'Als je akkoord gaat, vervalt een dag van je vaste reservering.' : `Als je akkoord gaat, vervallen ${p.occurrences} dagen van je vaste reservering.`;
+  return { title: `${short(p.requester)} vraagt je om akkoord`, body: `Aanvraag voor ${slot}. ${cost} Open de Inbox om te antwoorden voordat het begint.` };
+}
+
+/** The aanvraag was answered by the holder, or confirmed by itself because the slot became free. Told to the person who asked. */
+export function claimAnswered(p: { actor: string; holder: string; decision: 'approved' | 'declined' | 'confirmed'; start: string; end: string; tz: string }): Text {
+  const slot = range(p.start, p.end, p.tz);
+  if (p.decision === 'approved') return { title: `${short(p.actor)} ging akkoord met je aanvraag`, body: `${slot} is nu een bevestigde reservering van jou.` };
+  if (p.decision === 'declined') return { title: `${short(p.actor)} wees je aanvraag af`, body: `${slot} gaat niet door. De vaste reservering van ${short(p.holder)} blijft staan.` };
+  return { title: 'Je aanvraag is bevestigd', body: `${slot} was vrijgekomen en is nu een bevestigde reservering van jou.` };
+}
+
+/** The aanvraag was withdrawn: told to the holder, and to the person who asked when somebody else (an admin) withdrew it. */
+export function claimWithdrawn(p: { actor: string; requester: string; audience: 'holder' | 'requester'; start: string; end: string; tz: string }): Text {
+  const slot = range(p.start, p.end, p.tz);
+  if (p.audience === 'holder') return { title: `${short(p.actor)} trok een aanvraag in`, body: `De aanvraag van ${short(p.requester)} voor ${slot} is vervallen. Je vaste reservering blijft staan.` };
+  return { title: `${short(p.actor)} trok je aanvraag in`, body: `Je aanvraag voor ${slot} is verwijderd.` };
+}
+
 /** The app booked more dates of a standing reservation and some were taken already: who is told is the holder, once per run. */
 export function seriesConflicts(p: { dates: string[] }): Text {
   const shown = p.dates.slice(0, 3).map((d) => formatDateKey(d, 'date'));

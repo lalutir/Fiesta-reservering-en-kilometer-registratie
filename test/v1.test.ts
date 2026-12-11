@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { carNow as browserCarNow } from '../public/views/home.js';
 import { apkOf, openDamageCount } from '../src/car.ts';
+import { run } from '../src/db.ts';
 import { listReservations } from '../src/reservations.ts';
 import { pendingKmFor, usageSummary } from '../src/usage.ts';
 import { carNow, myNextReservation } from '../src/v1.ts';
@@ -109,6 +110,41 @@ test('reservations: an occurrence of a standing reservation shows its series (id
     assert.deepEqual(tok.series, { id: series, date: '2026-06-18', edited: true, rule: { weekdays: [3], intervalWeeks: 1, startTime: '09:00', endTime: '11:00', firstDate: '2026-06-18', endDate: null, note: 'gym' } });
     const plain = viaToken.body.items.find((i: { id: number }) => i.id === oneOff);
     assert.ok(!('series' in plain) && !('seriesCan' in plain), 'a one-off has neither key');
+  });
+});
+
+test('reservations: a claim is never shown to the holder\'s token, claimsOn and claim never appear, and the keys of everything else are what they were', async () => {
+  await withHousehold(async (h) => {
+    const series = insertSeries(h.t, { userId: h.ben.id, weekdays: 1 << 3, firstDate: '2026-06-18', startTime: '09:00', endTime: '11:00' });
+    const start = iso(h, 2 * HOUR);
+    const end = iso(h, 4 * HOUR);
+    const occurrence = insertReservation(h.t, { userId: h.ben.id, start, end, seriesId: series, seriesDate: '2026-06-18' });
+    const oneOff = insertReservation(h.t, { userId: h.carla.id, start: iso(h, DAY), end: iso(h, DAY + HOUR) });
+    // Anna asks Ben for the occurrence (a pending reservation of hers that names him as the holder).
+    const claim = insertReservation(h.t, { userId: h.anna.id, createdBy: h.anna.id, status: 'pending', start, end });
+    run(h.t.db, 'UPDATE reservations SET claim_holder_id = ? WHERE id = ?', h.ben.id, claim);
+
+    // The app shows the claim to the holder, and the claim on the occurrence to him.
+    const app = (await h.ben.get('/api/reservations')).body.items as Json[];
+    assert.ok(app.some((i) => i.id === claim && i.claim), 'the holder sees the claim in the app');
+    assert.equal(app.find((i) => i.id === occurrence)?.claimsOn?.length, 1);
+
+    const holderToken = await tokenOf(h.ben);
+    const asHolder = (await h.t.client().get('/api/v1/reservations', bearer(holderToken))).body.items as Json[];
+    assert.ok(!asHolder.some((i) => i.id === claim), 'a token shows the holder nothing the app only shows for a claim');
+    assert.ok(asHolder.every((i) => !('claim' in i) && !('claimsOn' in i)), 'and no claim key at all');
+
+    // The person who asked sees her own pending reservation, as she always could, without the claim keys.
+    const annaToken = await tokenOf(h.anna);
+    const asAnna = (await h.t.client().get('/api/v1/reservations', bearer(annaToken))).body.items as Json[];
+    const mine = asAnna.find((i) => i.id === claim);
+    assert.ok(mine, 'her own pending reservation is hers to see');
+    assert.ok(!('claim' in mine) && !('claimsOn' in mine) && !('can' in mine));
+    // Everything that is not a claim keeps exactly its keys.
+    const plain = (await h.t.client().get('/api/v1/reservations', bearer(holderToken))).body.items.find((i: Json) => i.id === oneOff);
+    assert.deepEqual(Object.keys(plain).sort(), ['createdAt', 'createdBy', 'createdByName', 'drive', 'end', 'id', 'kmState', 'note', 'start', 'status', 'suggestion', 'updatedAt', 'userId', 'userName']);
+    // And the status route (who has the car) is blind to a claim.
+    assert.ok(!JSON.stringify((await h.t.client().get('/api/v1/status', bearer(holderToken))).body).includes('claim'));
   });
 });
 

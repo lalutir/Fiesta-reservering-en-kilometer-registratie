@@ -78,6 +78,26 @@ export function fmtRange(startIso, endIso, tz) {
 }
 
 /**
+ * The dates an aanvraag would take from the holder, as one phrase: "ma 22 jun, 09:00 – 11:00 en do 25 jun, 09:00 – 11:00".
+ * @param {Array<{ start: string, end: string }>} touches
+ * @param {string} tz
+ */
+export function claimDates(touches, tz) {
+  const parts = touches.map((t) => fmtRange(t.start, t.end, tz));
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} ${S.listAnd} ${parts[parts.length - 1]}` : (parts[0] ?? '');
+}
+
+/**
+ * An aanvraag that is somebody else's to the person looking and that they hold the standing reservation for: it is shown in
+ * the Inbox and as a line on the date it asks for, not as a reservation of its own.
+ * @param {import('./api.js').Reservation} r
+ * @param {number} meId
+ */
+export function isClaimOnMine(r, meId) {
+  return Boolean(r.claim) && r.status !== 'confirmed' && r.claim?.holder.id === meId && r.userId !== meId;
+}
+
+/**
  * Like fmtRange for a drive: a draft has no end yet and shows when it started.
  * @param {string} startIso
  * @param {string | null} endIso null while the drive is still open

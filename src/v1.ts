@@ -114,12 +114,15 @@ function meBody(ctx: Ctx, owner: Principal): Record<string, unknown> {
 
 /**
  * A reservation as the token API shows it: what the app shows, without the buttons (`can`, and `seriesCan` of a standing
- * reservation's occurrence), which mean nothing to a script. The `series` info itself (which series, the rule date, the rule) stays.
+ * reservation's occurrence), which mean nothing to a script, and without the claim info (`claim`, `claimsOn`). The `series` info itself (which series, the rule date, the rule) stays.
  */
 function withoutCan(item: ReservationDto): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...item };
   delete copy['can'];
   delete copy['seriesCan'];
+  // An aanvraag for a slot of a standing reservation (claims.ts) is an app matter between two people: scripts see the reservation as before.
+  delete copy['claim'];
+  delete copy['claimsOn'];
   return copy;
 }
 

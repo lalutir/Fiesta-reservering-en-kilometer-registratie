@@ -1469,9 +1469,9 @@ test('a v8 file with rows upgrades to v9 without losing anything, every reservat
   const copy = path.join(path.dirname(file), 'backups', 'pre-migrate-v8.db');
   assert.equal(fs.existsSync(copy), false, 'opening a database at its own version writes no copy');
 
-  const v9 = openDb(file);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
   assert.equal(schemaVersion(v9), 9);
-  assert.equal(schemaVersion(v9), SCHEMA_VERSION);
+  assert.ok(SCHEMA_VERSION >= 9, 'the app is at v9 or later');
   assert.deepEqual(many(v9, 'SELECT id FROM reservation_series'), [], 'the new tables start empty: nothing is back-filled');
   assert.deepEqual(many(v9, 'SELECT series_id FROM reservation_series_skips'), []);
   assert.deepEqual(
@@ -1500,7 +1500,7 @@ test('a v8 file with rows upgrades to v9 without losing anything, every reservat
   );
 
   const mtime = fs.statSync(copy).mtimeMs;
-  openDb(file).close();
+  openDb(file, MIGRATIONS.slice(0, 9)).close();
   assert.equal(fs.statSync(copy).mtimeMs, mtime, 'opening again does not touch the copy');
 });
 
@@ -1513,7 +1513,7 @@ test('migration 9 is purely additive: every table and index of a v8 file is exac
   const reservationColumns = columnsOf(v8, 'reservations');
   v8.close();
 
-  const v9 = openDb(file);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
   const after = objects(v9);
   const grown = columnsOf(v9, 'reservations');
   v9.close();
@@ -1554,7 +1554,7 @@ test('the real v9 upgrade is all or nothing: a table already in the way leaves t
   assert.deepEqual(many(after, 'SELECT id FROM reservations'), [{ id: reservation }], 'the data is untouched');
   after.exec('DROP TABLE reservation_series_skips');
   after.close();
-  const v9 = openDb(file);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
   assert.equal(schemaVersion(v9), 9);
   assert.ok(tablesOf(v9).includes('reservation_series'));
   assert.deepEqual(columnsOf(v9, 'reservation_series_skips'), ['series_id', 'series_date', 'reason', 'by_user_id', 'created_at']);
@@ -1631,5 +1631,145 @@ test('reservations: series_id and series_date come together, the date is the ide
   assert.throws(() => run(db, 'UPDATE reservations SET series_id = NULL WHERE series_id = ? AND series_date = ?', series, '2026-06-22'), /CHECK constraint failed/);
   assert.equal(run(db, 'UPDATE reservations SET series_id = NULL, series_date = NULL, series_edited = 0 WHERE series_id = ? AND series_date = ?', series, '2026-06-22').changes, 1);
   assert.throws(() => run(db, 'DELETE FROM reservation_series WHERE id = ?', other), /FOREIGN KEY constraint failed/, 'a series with reservations cannot be deleted from under them');
+  db.close();
+});
+
+// ------------------------------------------ schema v10 (claims on a slot of a standing reservation)
+
+function addClaim(db: Db, requester: number, holder: number | null, over: { createdBy?: number; seriesId?: number | null; seriesDate?: string | null; start?: string; end?: string } = {}): number {
+  return run(
+    db,
+    `INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, claim_holder_id, series_id, series_date, created_at, updated_at)
+     VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+    requester,
+    over.createdBy ?? requester,
+    over.start ?? '2026-06-21T08:00:00.000Z',
+    over.end ?? '2026-06-21T10:00:00.000Z',
+    holder,
+    over.seriesId ?? null,
+    over.seriesDate ?? null,
+    GOOD,
+    GOOD,
+  ).lastInsertRowid;
+}
+
+test('a v9 file with rows and a standing reservation upgrades to v10 without losing anything, claim_holder_id is NULL everywhere, and one pre-migrate-v9 copy is what the file was', (tctx) => {
+  const file = tempFile(tctx);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
+  assert.equal(schemaVersion(v9), 9);
+  const anna = addUser(v9, 'anna');
+  const ben = addUser(v9, 'ben');
+  const series = addSeries(v9, ben);
+  const occurrence = addOccurrence(v9, ben, series, '2026-06-21', { start: '2026-06-21T08:00:00.000Z', end: '2026-06-21T10:00:00.000Z' });
+  const oneOff = addReservation(v9, anna, '2026-06-25T08:00:00.000Z', '2026-06-25T10:00:00.000Z');
+  const pending = run(
+    v9,
+    "INSERT INTO reservations (user_id, created_by, status, start_utc, end_utc, note, created_at, updated_at) VALUES (?, ?, 'pending', ?, ?, 'maybe', ?, ?)",
+    anna,
+    ben,
+    '2026-06-27T10:00:00.000Z',
+    '2026-06-27T12:00:00.000Z',
+    GOOD,
+    GOOD,
+  ).lastInsertRowid;
+  run(v9, "INSERT INTO reservation_series_skips (series_id, series_date, reason, by_user_id, created_at) VALUES (?, '2026-06-28', 'cancelled', ?, ?)", series, ben, GOOD);
+  v9.close();
+
+  const copy = path.join(path.dirname(file), 'backups', 'pre-migrate-v9.db');
+  assert.equal(fs.existsSync(copy), false, 'opening a database at its own version writes no copy');
+
+  const v10 = openDb(file);
+  assert.equal(schemaVersion(v10), 10);
+  assert.equal(schemaVersion(v10), SCHEMA_VERSION);
+  assert.deepEqual(
+    many(v10, 'SELECT id, status, series_id, series_date, claim_holder_id FROM reservations ORDER BY id'),
+    [
+      { id: occurrence, status: 'confirmed', series_id: series, series_date: '2026-06-21', claim_holder_id: null },
+      { id: oneOff, status: 'confirmed', series_id: null, series_date: null, claim_holder_id: null },
+      { id: pending, status: 'pending', series_id: null, series_date: null, claim_holder_id: null },
+    ],
+    'every existing reservation, the occurrence and the suggestion included, is exactly what it was: no claim',
+  );
+  assert.deepEqual(many(v10, 'SELECT series_id, series_date, reason FROM reservation_series_skips'), [{ series_id: series, series_date: '2026-06-28', reason: 'cancelled' }], 'skips are untouched: nothing is back-filled as released');
+  v10.close();
+
+  assert.ok(fs.existsSync(copy), 'backups/pre-migrate-v9.db was written');
+  const old = openDb(copy, MIGRATIONS.slice(0, 9));
+  assert.equal(schemaVersion(old), 9);
+  assert.ok(!columnsOf(old, 'reservations').includes('claim_holder_id'), 'the copy is what the file was before');
+  assert.equal(many(old, 'SELECT id FROM reservations').length, 3);
+  old.close();
+  assert.deepEqual(
+    fs.readdirSync(path.dirname(copy)).filter((name) => !name.endsWith('-wal') && !name.endsWith('-shm')),
+    ['pre-migrate-v9.db'],
+    'no temporary file is left behind',
+  );
+  const mtime = fs.statSync(copy).mtimeMs;
+  openDb(file).close();
+  assert.equal(fs.statSync(copy).mtimeMs, mtime, 'opening again does not touch the copy');
+});
+
+test('migration 10 is purely additive: every table and index of a v9 file is exactly as it was, except one column and one index on reservations', (tctx) => {
+  const file = tempFile(tctx);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
+  const objects = (db: Db): Array<{ type: string; name: string; tbl_name: string; sql: string | null }> =>
+    many(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name");
+  const before = objects(v9);
+  const reservationColumns = columnsOf(v9, 'reservations');
+  v9.close();
+
+  const v10 = openDb(file);
+  const after = objects(v10);
+  const grown = columnsOf(v10, 'reservations');
+  v10.close();
+
+  for (const object of before) {
+    if (object.name === 'reservations') continue; // ALTER TABLE ADD COLUMN rewrites its sql text: compared by columns below
+    assert.deepEqual(after.find((o) => o.type === object.type && o.name === object.name), object, `${object.type} ${object.name} is untouched (same definition, nothing altered or rebuilt)`);
+  }
+  assert.deepEqual(grown.slice(0, reservationColumns.length), reservationColumns, 'the old columns of reservations are where they were');
+  assert.deepEqual(grown.slice(reservationColumns.length), ['claim_holder_id'], 'only this one was added');
+  const known = new Set(before.map((o) => `${o.type}:${o.name}`));
+  assert.deepEqual(after.filter((o) => !known.has(`${o.type}:${o.name}`)).map((o) => `${o.type}:${o.name} on ${o.tbl_name}`), ['index:reservations_claim_holder on reservations'], 'no new table: the skip reason "released" is free text');
+});
+
+test('the real v10 upgrade is all or nothing: an index already in the way leaves the v9 file as it was, with no new column, and a retry works', (tctx) => {
+  const file = tempFile(tctx);
+  const v9 = openDb(file, MIGRATIONS.slice(0, 9));
+  const anna = addUser(v9);
+  const reservation = addReservation(v9, anna);
+  // The column is added first and the index second: the index in the way fails the step after the column exists.
+  v9.exec('CREATE INDEX reservations_claim_holder ON reservations(note)');
+  v9.close();
+
+  assert.throws(() => openDb(file), /index reservations_claim_holder already exists/);
+
+  const after = openDb(file, MIGRATIONS.slice(0, 9));
+  assert.equal(schemaVersion(after), 9, 'the version was not bumped');
+  assert.ok(!columnsOf(after, 'reservations').includes('claim_holder_id'), 'the ALTER TABLE was rolled back with the rest of the step');
+  assert.deepEqual(many(after, 'SELECT id FROM reservations'), [{ id: reservation }], 'the data is untouched');
+  after.exec('DROP INDEX reservations_claim_holder');
+  after.close();
+  const v10 = openDb(file);
+  assert.equal(schemaVersion(v10), 10);
+  assert.ok(columnsOf(v10, 'reservations').includes('claim_holder_id'));
+  v10.close();
+});
+
+test('reservations: a claim names a holder who is somebody else, is made by the person who asks, and is never part of a series', () => {
+  const db = memoryDb();
+  const anna = addUser(db, 'anna');
+  const ben = addUser(db, 'ben');
+  const series = addSeries(db, ben);
+  assert.ok(addClaim(db, anna, ben) > 0, 'a pending reservation of the asker that names the holder');
+  assert.ok(addClaim(db, anna, null) > 0, 'no holder: an ordinary reservation');
+  assert.throws(() => addClaim(db, anna, anna), /CHECK constraint failed/, 'not a claim on yourself');
+  assert.throws(() => addClaim(db, anna, ben, { createdBy: ben }), /CHECK constraint failed/, 'made by the person who asks: a claim is never a suggestion for somebody else');
+  assert.throws(() => addClaim(db, anna, ben, { seriesId: series, seriesDate: '2026-06-28' }), /CHECK constraint failed/, 'a claim is never an occurrence');
+  assert.throws(() => addClaim(db, anna, 999), /FOREIGN KEY constraint failed/, 'the holder is a real person');
+  assert.throws(() => run(db, 'UPDATE reservations SET claim_holder_id = user_id WHERE claim_holder_id IS NOT NULL'), /CHECK constraint failed/);
+  // The holder stays on the row after the answer ("overgenomen van"): confirming does not clear it.
+  assert.equal(run(db, "UPDATE reservations SET status = 'confirmed' WHERE claim_holder_id IS NOT NULL").changes, 1);
+  assert.deepEqual(many(db, 'SELECT claim_holder_id FROM reservations WHERE claim_holder_id IS NOT NULL'), [{ claim_holder_id: ben }]);
   db.close();
 });

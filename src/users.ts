@@ -10,6 +10,8 @@ import {
 } from './auth.ts';
 import { countRows, isUniqueViolation, many, one, run, tx, type Role, type UserRow } from './db.ts';
 import { HttpError, idParam, me, noContent, ok, type Ctx, type Reply, type Router } from './http.ts';
+import { announceSettled, settleClaims } from './claims.ts';
+import type { ClaimSnap, Notifier } from './notify.ts';
 import { stopSeriesOfHolder } from './series.ts';
 import { revokeUserTokens } from './tokens.ts';
 import { Fields, ValidationError } from './validate.ts';
@@ -132,7 +134,7 @@ function findUser(ctx: Ctx, id: number): UserRow {
   return row;
 }
 
-export function registerUserRoutes(router: Router, ctx: Ctx): void {
+export function registerUserRoutes(router: Router, ctx: Ctx, notifier?: Notifier): void {
   const { db, config } = ctx;
 
   /** Count a sensitive attempt up front (it stays counted unless succeed() is called) or answer 429. */
@@ -234,6 +236,7 @@ export function registerUserRoutes(router: Router, ctx: Ctx): void {
     f.done();
     let tokensRevoked = 0;
     let seriesStopped = { series: 0, cancelled: 0 };
+    let settled: ClaimSnap[] = [];
     const updated = tx(db, () => {
       const row = findUser(ctx, id);
       const nextRole = role ?? row.role;
@@ -265,12 +268,16 @@ export function registerUserRoutes(router: Router, ctx: Ctx): void {
         run(db, 'DELETE FROM calendar_feeds WHERE user_id = ?', id);
         // Their standing reservations stop today: the dates still to come are cancelled (history stays), and the top-up skips them from now on.
         seriesStopped = stopSeriesOfHolder(db, id, ctx.clock.now().toISOString(), ctx.config.tz);
+        // The dates that are cancelled may have been the ones somebody asked for: those claims are confirmed in this same
+        // transaction (a claim of the deactivated person themselves is not), and the people who asked are told below.
+        settled = settleClaims(db, ctx.clock.now().toISOString());
       }
       return findUser(ctx, id);
     });
     // The role decides who pays for fuel (admins do not, fuel.ts), so the role a person ends up with is part of the audit line.
     // So is the number of access tokens that a deactivation ended (a count, never a token), as in user.password_reset.
     ctx.log({ event: 'user.updated', userId: id, by: req.user?.id, role: updated.role, active: updated.active === 1, ...(tokensRevoked > 0 ? { tokensRevoked } : {}), ...(seriesStopped.series > 0 ? { seriesStopped: seriesStopped.series, seriesDatesCancelled: seriesStopped.cancelled } : {}) });
+    if (req.user) announceSettled(ctx, notifier, { id: req.user.id, displayName: req.user.displayName }, settled);
     return ok({ user: toUserDto(updated) });
   });
 

@@ -36,6 +36,7 @@ const baseRoutes = (over: Routes = {}): Routes => ({
   'GET /api/auth/me': () => ({ user: ADMIN, timeZone: TZ, windowMonths: 6, serverTime: NOW }),
   'GET /api/admin/users': () => ({ users: [ANNA, BEN, ADMIN] }),
   'GET /api/reservations': () => ({ items: [reservation({ id: 7, start: at(-300), end: at(-240), note: 'Visit to Oma' })] }),
+  'GET /api/admin/released': () => ({ items: [] }),
   'GET /api/usage': () => ({ items: [usage({ id: 3, can: { edit: true, delete: true } })] }),
   'GET /api/usage/pending': () => ({ items: [], count: 0 }),
   'GET /api/admin/retention': () => retention,

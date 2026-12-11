@@ -69,6 +69,7 @@ test('admin page: km state and notes per reservation, the pending km per person,
     'GET /api/auth/me': () => session,
     'GET /api/admin/users': () => ({ users: [ANNA, BEN, ADMIN] }),
     'GET /api/reservations': () => ({ items: [oma, started, registered] }),
+    'GET /api/admin/released': () => ({ items: [] }),
     'GET /api/usage': () => ({
       items: [
         usage(),

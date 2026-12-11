@@ -26,6 +26,8 @@ export const S = {
   noteHint: 'Een korte notitie helpt de anderen te zien waarvoor de rit was.',
   /** Added to the "saved" message when the note was left empty. Never blocks saving. */
   noteTip: 'Tip: een korte notitie helpt de anderen.',
+  /** The word between the last two items of a list of dates ("ma 22 jun en do 25 jun"). */
+  listAnd: 'en',
 
   nav: {
     home: 'Start',
@@ -189,6 +191,24 @@ export const S = {
     standingEdited: 'Vaste reservering, individueel aangepast',
     standingEditedShort: 'aangepast',
     confirmCancelStanding: 'Deze dag van de vaste reservering annuleren? Alleen deze reservering wordt verwijderd; de vaste reservering loopt verder en deze dag komt niet terug.',
+    // Een aanvraag: a member asks the holder of a vaste reservering for a time that collides with it (src/claims.ts).
+    claimBy: (/** @type {string} */ name) => `Aanvraag van ${name}`,
+    claimWaiting: (/** @type {string} */ name) => `Wacht op akkoord van ${name}`,
+    claimTakenOver: (/** @type {string} */ name) => `Overgenomen van ${name}`,
+    claimDeclined: (/** @type {string} */ name) => `${name} ging niet akkoord`,
+    claimGone: 'Niet meer mogelijk: er staat nu iets anders in de weg.',
+    claimBetween: (/** @type {string} */ requester, /** @type {string} */ holder) => `${requester} vraagt ${holder} om akkoord`,
+    claimOnLine: (/** @type {string} */ name) => `Aanvraag van ${name} wacht op antwoord`,
+    claimApprove: 'Akkoord geven',
+    claimConsequence: (/** @type {string} */ dates) => `Als je akkoord gaat, vervalt je vaste reservering op ${dates}.`,
+    claimConsequenceFor: (/** @type {string} */ holder, /** @type {string} */ dates) => `Als ${holder} akkoord gaat, vervalt de vaste reservering van ${holder} op ${dates}.`,
+    claimNothingTouched: 'Er staat niets meer in de weg. Je kunt akkoord geven zonder dat een vaste reservering vervalt.',
+    confirmApproveClaim: (/** @type {string} */ requester, /** @type {string} */ consequence) => `${consequence} De tijd is dan van ${requester}. Dit kun je niet ongedaan maken.`,
+    confirmDeclineClaim: 'Deze aanvraag afwijzen? De ander ziet dat je niet akkoord ging.',
+    confirmWithdrawClaim: 'Deze aanvraag intrekken? Hij wordt voor iedereen verwijderd.',
+    claimApproved: 'Akkoord gegeven. De tijd is nu van de ander.',
+    claimDeclinedDone: 'Aanvraag afgewezen.',
+    claimWithdrawn: 'Aanvraag ingetrokken.',
     monthHint: 'Tik op een dag om hem te openen. Het getal is het aantal reserveringen van die dag; een gestreepte rand betekent dat een voorstel op antwoord wacht. Twee pijltjes onder het getal betekenen dat er een vaste reservering op die dag valt.',
   },
 
@@ -222,6 +242,12 @@ export const S = {
     modeOnce: 'Eenmalig',
     modeWeekly: 'Wekelijks',
     seriesLink: 'Vaste reserveringen bekijken',
+    // Een tijd die een vaste reservering vasthoudt: vraag de houder om akkoord.
+    claimOfferTitle: (/** @type {string} */ name) => `${name} heeft deze tijd vast gereserveerd`,
+    claimOfferText: (/** @type {string} */ name, /** @type {string} */ dates) =>
+      `Je kunt de tijd overnemen als ${name} akkoord gaat. Dan vervalt de vaste reservering van ${name} op ${dates}.`,
+    claimAsk: (/** @type {string} */ name) => `Vraag ${name} om akkoord`,
+    claimSent: (/** @type {string} */ name) => `Aanvraag verstuurd. Je hoort het zodra ${name} antwoordt.`,
   },
 
   /** Vaste reserveringen: a weekly rule that the app turns into ordinary reservations (src/series.ts). */
@@ -320,9 +346,13 @@ export const S = {
   inbox: {
     incoming: 'Wacht op jouw antwoord',
     nothingIncoming: 'Er wacht niets op je.',
+    // Under the aanvragen for my vaste reserveringen, which do wait for me: "nothing" would contradict the section above.
+    nothingElseIncoming: 'Verder wacht er niets op je.',
     outgoing: 'Jouw voorstellen aan anderen',
     nothingOutgoing: 'Geen voorstellen verstuurd.',
     tabLabel: (/** @type {number} */ n) => `Inbox, ${n} ${n === 1 ? 'wacht' : 'wachten'} op jouw antwoord`,
+    claimsIn: 'Aanvragen voor je vaste reserveringen',
+    claimsOut: 'Jouw aanvragen',
   },
 
   usage: {
@@ -815,6 +845,8 @@ export const S = {
         'Een verkeersboete wordt ingevoerd, gewijzigd of verwijderd voor een moment waarop de app jou als bestuurder heeft. Het bedrag en de reden staan er nooit in.',
         'Iemand meldt nieuwe schade aan de auto op het tabblad Auto. Alle anderen horen het één keer, bij de schademelding; wijzigen, repareren of verwijderen stuurt niets.',
         'Een admin wijzigt of stopt een van je vaste reserveringen (je krijgt één melding, niet één per dag), of de app kan niet alle dagen van een vaste reservering boeken omdat er al iets op staat.',
+        'Iemand vraagt je om akkoord voor een dag van je vaste reservering, of trekt die aanvraag in.',
+        'Een aanvraag van jou voor een tijd van een vaste reservering wordt goedgekeurd, afgewezen of vanzelf bevestigd omdat de tijd vrijkomt.',
       ],
       fallback: 'Zonder meldingen laten de Inbox, het tabblad Ritten en het scherm Historie nog steeds alles zien wat op jou wacht.',
     },
@@ -935,6 +967,21 @@ export const S = {
       standing: 'Vast',
       standingLabel: 'Vaste reservering',
       stopSeries: 'Serie stoppen',
+      claimLabel: 'Aanvraag',
+      claimMark: (/** @type {string} */ holder, /** @type {string} */ state) => `Aanvraag aan ${holder}: ${state}`,
+      claimState: { open: 'wacht op akkoord', confirmed: 'overgenomen', declined: 'afgewezen', expired: 'verlopen' },
+      claimInactive: (/** @type {string} */ holder) => `${holder} is niet meer actief: jij kunt antwoorden.`,
+      claimApprove: 'Akkoord geven',
+      claimDecline: 'Afwijzen',
+      released: {
+        title: 'Vrijgegeven dagen van vaste reserveringen',
+        intro: 'Dagen die een vaste reservering kwijt is omdat iemand anders de tijd mocht overnemen. Ze worden niet opnieuw geboekt.',
+        none: 'Er is geen dag vrijgegeven.',
+        date: 'Dag',
+        holder: 'Houder',
+        by: 'Vrijgegeven door',
+        at: 'Wanneer',
+      },
     },
     usage: {
       newRecord: 'Rit toevoegen',
@@ -1084,6 +1131,10 @@ export const S = {
     series_clash: 'Die dagen en tijden overlappen met een andere vaste reservering.',
     series_limit: 'Je hebt al 3 vaste reserveringen. Stop er eerst een.',
     series_ended: 'Deze vaste reservering is al gestopt of afgelopen.',
+    claim_limit: 'Je hebt al 5 openstaande aanvragen. Trek er eerst een in.',
+    claim_duplicate: 'Je hebt voor deze tijd al een aanvraag openstaan.',
+    claim_no_longer_possible: 'Dat kan niet meer: er staat nu iets anders in de weg, of de ander is niet meer actief. De aanvraag blijft staan; je kunt hem afwijzen.',
+    claim_not_editable: 'Een aanvraag die op antwoord wacht kun je niet wijzigen. Trek hem in en vraag opnieuw.',
     already_repaired: 'Die schademelding was al als gerepareerd gemarkeerd. De lijst laat zien hoe het nu is.',
     push_disabled: 'Herinneringen staan uit op deze server.',
     no_subscription: 'Dit apparaat is nog niet aangemeld voor herinneringen.',
@@ -1103,6 +1154,7 @@ export const S = {
 
   fieldErrors: {
     required: 'Verplicht.',
+    claim_only_self: 'Een aanvraag kun je alleen voor jezelf doen.',
     invalid_datetime: 'Vul een geldige datum en tijd in.',
     must_be_after_start: 'Moet na het begin liggen.',
     must_not_be_before_start: 'Mag niet vóór het begin liggen.',

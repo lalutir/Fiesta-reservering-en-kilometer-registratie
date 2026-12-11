@@ -7,7 +7,7 @@
 // These tests use Playwright's plain `test`, not the guarded one from ./fixtures.ts, because they
 // are SUPPOSED to produce problems; they assert on what the guard collected instead.
 import { expect, test, type Page } from '@playwright/test';
-import { NAV_NAME, expectNoHorizontalScroll, expectNoProblems, expectTabsFit, isLoggedOutProbe, watch, type Problems } from './fixtures.ts';
+import { NAV_NAME, expectNoHorizontalScroll, expectNoProblems, expectTabsFit, forgiveClaimOffers, isLoggedOutProbe, watch, type Problems } from './fixtures.ts';
 
 const ORIGIN = 'http://guard.test';
 
@@ -177,6 +177,70 @@ test('guard: expectNoProblems passes on empty lists and fails, naming the list, 
   expect(() => expectNoProblems({ consoleErrors: one, pageErrors: [], failedRequests: [], badResponses: [] })).toThrow(/console errors/);
   expect(() => expectNoProblems({ consoleErrors: [], pageErrors: [], failedRequests: one, badResponses: [] })).toThrow(/failed requests/);
   expect(() => expectNoProblems({ consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: one })).toThrow(/responses with status 400 or higher/);
+});
+
+// ------------------------------------------------- the designed 409 of an aanvraag (default off)
+
+const OFFER = `POST ${ORIGIN}/api/reservations -> 409`;
+const OFFER_LINE = (path: string) => `Failed to load resource: the server responded with a status of 409 (Conflict) [${ORIGIN}${path}]`;
+const noProblems = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [] };
+
+test('guard: the offer 409 is a problem unless the spec says it expects one, and then it is allowed exactly once', () => {
+  const met = { ...noProblems, badResponses: [OFFER], consoleErrors: [OFFER_LINE('/api/reservations')] };
+  expect(() => expectNoProblems(met), 'by default nothing is allowed').toThrow(/console errors|responses with status 400 or higher/);
+  expect(() => expectNoProblems({ ...met, claimOffers: 0 }), 'zero is the same as unset').toThrow(/console errors|responses with status 400 or higher/);
+  expect(() => expectNoProblems({ ...met, claimOffers: 1 })).not.toThrow();
+  const twice = { ...noProblems, badResponses: [OFFER, OFFER], consoleErrors: [OFFER_LINE('/api/reservations'), OFFER_LINE('/api/reservations')], claimOffers: 1 };
+  expect(() => expectNoProblems(twice), 'a second 409 fails').toThrow();
+  const left = forgiveClaimOffers(twice);
+  expect(left.badResponses).toEqual([OFFER]);
+  expect(left.consoleErrors).toEqual([OFFER_LINE('/api/reservations')]);
+  expect(forgiveClaimOffers({ ...noProblems, claimOffers: 2 }), 'an allowance with nothing to forgive changes nothing').toEqual({ ...noProblems, claimOffers: 2 });
+});
+
+test('guard: the allowance covers the response and its console line only, and only from POST /api/reservations', () => {
+  const lonely = (over: Partial<Problems>): Problems => ({ ...noProblems, claimOffers: 1, ...over });
+  const stays: Array<[string, Partial<Problems>]> = [
+    ['another path', { badResponses: [`POST ${ORIGIN}/api/reservations/7/approve -> 409`] }],
+    ['a query on the path', { badResponses: [`POST ${ORIGIN}/api/reservations?x=1 -> 409`] }],
+    ['another method', { badResponses: [`GET ${ORIGIN}/api/reservations -> 409`] }],
+    ['a PATCH of a reservation', { badResponses: [`PATCH ${ORIGIN}/api/reservations -> 409`] }],
+    ['another status on the same path', { badResponses: [`POST ${ORIGIN}/api/reservations -> 500`] }],
+    ['a 422 on the same path', { badResponses: [`POST ${ORIGIN}/api/reservations -> 422`] }],
+    ['a series 409', { badResponses: [`POST ${ORIGIN}/api/series -> 409`] }],
+    ['a console line of another path', { consoleErrors: [OFFER_LINE('/api/series')] }],
+    ['a console line of another status', { consoleErrors: [`Failed to load resource: the server responded with a status of 500 (Internal Server Error) [${ORIGIN}/api/reservations]`] }],
+    ['a console error of the page itself', { consoleErrors: ["TypeError: x is not a function [http://guard.test/app.js]"] }],
+    ['a page error', { pageErrors: ['boom'] }],
+    ['a failed request', { failedRequests: [`POST ${ORIGIN}/api/reservations (net::ERR_FAILED)`] }],
+  ];
+  const count = (p: Problems): number => p.badResponses.length + p.consoleErrors.length + p.pageErrors.length + p.failedRequests.length;
+  for (const [what, over] of stays) {
+    expect(count(forgiveClaimOffers(lonely(over))), `${what} is not forgiven`).toBe(count(lonely(over)));
+    expect(() => expectNoProblems(lonely(over)), `${what} still fails the test`).toThrow();
+  }
+});
+
+test('guard: a real 409 on POST /api/reservations is collected as the response and the console line the allowance expects, and a second one is not covered', async ({ page }) => {
+  const problems = await openFakeApp(page, () => ({ status: 409 }));
+  expect(await callApi(page, '/api/reservations', 'POST')).toBe(409);
+  await expect.poll(() => problems.consoleErrors.length, 'Chromium writes a line about it').toBe(1);
+  expect(problems.badResponses).toEqual([OFFER]);
+  expect(() => expectNoProblems(problems), 'without the allowance it fails').toThrow();
+  problems.claimOffers = 1;
+  expect(() => expectNoProblems(problems), 'with it the one designed 409 passes').not.toThrow();
+  expect(await callApi(page, '/api/reservations', 'POST')).toBe(409);
+  await expect.poll(() => problems.badResponses.length).toBe(2);
+  await expect.poll(() => problems.consoleErrors.length).toBe(2);
+  expect(() => expectNoProblems(problems), 'the second one is a problem').toThrow();
+});
+
+test('guard: a 500 from POST /api/reservations is never the designed 409', async ({ page }) => {
+  const problems = await openFakeApp(page, () => ({ status: 500 }));
+  expect(await callApi(page, '/api/reservations', 'POST')).toBe(500);
+  await expect.poll(() => problems.consoleErrors.length).toBe(1);
+  problems.claimOffers = 1;
+  expect(() => expectNoProblems(problems)).toThrow();
 });
 
 // ---------------------------------------------------------------- sideways scrolling

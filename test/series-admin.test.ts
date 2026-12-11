@@ -29,6 +29,7 @@ test('admin page: a date of a series is marked in the driver cell, and "Serie st
     'GET /api/auth/me': () => session,
     'GET /api/admin/users': () => ({ users: [ANNA, BEN, ADMIN] }),
     'GET /api/reservations': () => ({ items: [standing, oneOff, changed] }),
+    'GET /api/admin/released': () => ({ items: [] }),
     'POST /api/series/5/stop': (call: { body: Json }) => {
       stops.push(call.body);
       return call.body.preview

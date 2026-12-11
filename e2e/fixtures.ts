@@ -17,6 +17,12 @@ export interface Problems {
   pageErrors: string[];
   failedRequests: string[];
   badResponses: string[];
+  /**
+   * How many designed "this time is held by a vaste reservering" answers the journey is allowed to meet: a spec that asks
+   * for a time that a standing reservation holds gets one 409 on POST /api/reservations, by design, and then the offer.
+   * Unset (the default) allows none. Only forgiveClaimOffers reads it.
+   */
+  claimOffers?: number;
 }
 
 /**
@@ -27,6 +33,38 @@ export interface Problems {
  */
 export const isLoggedOutProbe = (method: string, url: string, status: number): boolean =>
   method === 'GET' && status === 401 && new URL(url).pathname === '/api/auth/me';
+
+/**
+ * The other thing a spec may ask for, and only when it says so (problems.claimOffers, default off): the designed 409 that
+ * offers an aanvraag. The allowance is a count of exactly two kinds of line: the response "POST <origin>/api/reservations -> 409"
+ * and the console line that Chromium writes about it ("... status of 409 ..." located at /api/reservations). Anything else
+ * (a second 409, another path, another method, another status) stays a problem. It is a pure function: the lists in and the
+ * lists that remain out, and watch() does not know about it.
+ */
+export function forgiveClaimOffers(problems: Problems): Problems {
+  /** Exactly the reservations route: its path and no query (a POST of the form never has one). */
+  const isReservations = (url: string): boolean => {
+    const parsed = new URL(url);
+    return parsed.pathname === '/api/reservations' && parsed.search === '';
+  };
+  /** The entries that remain after at most `claimOffers` of those matching `pattern` (whose first group is a URL) are let through. */
+  const forgive = (entries: string[], pattern: RegExp): string[] => {
+    let left = problems.claimOffers ?? 0;
+    return entries.filter((entry) => {
+      const hit = pattern.exec(entry);
+      if (left > 0 && hit && isReservations(hit[1] as string)) {
+        left--;
+        return false;
+      }
+      return true;
+    });
+  };
+  return {
+    ...problems,
+    badResponses: forgive(problems.badResponses, /^POST (\S+) -> 409$/),
+    consoleErrors: forgive(problems.consoleErrors, /^Failed to load resource: the server responded with a status of 409 .*\[(\S+)\]$/),
+  };
+}
 
 const describeRequest = (r: Request): string => `${r.method()} ${r.url()} (${r.failure()?.errorText ?? 'failed'})`;
 
@@ -63,7 +101,8 @@ export function watch(page: Page): Problems {
 }
 
 /** Fail (with every list that has entries) unless the page behaved: this is what ends every guarded test. */
-export function expectNoProblems(problems: Problems): void {
+export function expectNoProblems(collected: Problems): void {
+  const problems = collected.claimOffers ? forgiveClaimOffers(collected) : collected;
   expect(problems.pageErrors, 'uncaught errors in the page').toEqual([]);
   expect(problems.consoleErrors, 'console errors').toEqual([]);
   expect(problems.failedRequests, 'failed requests').toEqual([]);

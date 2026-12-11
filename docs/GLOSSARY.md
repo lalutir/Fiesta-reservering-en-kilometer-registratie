@@ -47,6 +47,9 @@ without regard to case, and a "Do not use" term only as a whole word.
 | Only this date | only this | alleen deze | | The choice that changes or cancels one date of a standing reservation and leaves the rest alone. |
 | This and all following | this and all following | deze en alle volgende | | The choice that changes the days or times from one date on. What is behind us does not change. |
 | Stop the series | stop series | serie stoppen | | Ends a standing reservation from a date on. The button on the screen and the choice "Serie stoppen vanaf hier". |
+| Request for a time of a standing reservation | claim | aanvraag | claim, verzoek | A member asks the holder of a standing reservation for a time that collides with it: the button is "Vraag <naam> om akkoord", the holder sees it in the Inbox as "Aanvraag van <naam>". Not "verzoek": that word is for the payment request ("betaalverzoek"). |
+| Agreeing to a request | approval | akkoord | toestemming | The holder gives "akkoord". On a suggestion the button stays "Goedkeuren". |
+| Taking over the time | take over | overnemen | claimen | What the person who asked gets when the holder agrees: the standing reservation of the holder falls away on that date, and the time is theirs ("Overgenomen van <naam>"). |
 | Suggestion for someone else | suggestion | voorstel | suggestie | The other person approves it ("goedkeuren") or declines it ("afwijzen"). |
 | Approve, decline, withdraw | approve, decline, withdraw | goedkeuren, afwijzen, intrekken | accepteren, weigeren | |
 | Drive | drive | rit | tocht | Tab: "Ritten". |

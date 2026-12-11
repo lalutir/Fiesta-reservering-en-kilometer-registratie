@@ -131,6 +131,16 @@ const requested = async (w: World, fuelId: number): Promise<void> => {
 };
 
 const SERIES_BODY = { weekdays: [0, 3], intervalWeeks: 1, startTime: '09:00', endTime: '11:00', firstDate: '2026-06-15' };
+const THU = { start: '2026-06-18T07:00:00.000Z', end: '2026-06-18T09:00:00.000Z' };
+const MON_END = '2026-06-22T09:00:00.000Z';
+/** Ben holds SERIES_BODY; somebody asks for his Thursday (or more) through the API, which is what the scenarios then act on. */
+async function claimOf(w: World, who: Name = 'anna', end = THU.end): Promise<{ id: number; claimId: number }> {
+  const series = await seriesOf(w, 'ben');
+  const res = await w.people[who].post('/api/reservations', { start: THU.start, end, claim: true });
+  assert.equal(res.status, 201, res.text);
+  return { id: series.id, claimId: resIdOf(res) };
+}
+
 /** A weekly series for somebody (made through the API; that tells nobody). */
 async function seriesOf(w: World, owner: Name): Promise<{ id: number }> {
   const res = await w.people[owner].post('/api/series', SERIES_BODY);
@@ -626,6 +636,115 @@ const SCENARIOS: Scenario[] = [
     act: (w, c) => w.people.anna.del(`/api/reservations/${c.id}`),
     told: () => ({}),
   },
+  // ---------------------------------------------------------- 10. a claim on a slot of a standing reservation
+  {
+    name: '10. somebody asks for a slot of your standing reservation: you get one push, however many days it touches',
+    status: 201,
+    prepare: (w) => seriesOf(w, 'ben'),
+    act: (w) => w.people.anna.post('/api/reservations', { start: THU.start, end: MON_END, claim: true }),
+    told: (_w, _c, reply) => ({
+      ben: { title: 'Anna vraagt je om akkoord', body: /vervallen 2 dagen van je vaste reservering/, url: '/#/inbox', tag: `reservation-${resIdOf(reply)}` },
+    }),
+  },
+  {
+    name: '10. a claim over one day says that one day of your standing reservation lapses',
+    status: 201,
+    prepare: (w) => seriesOf(w, 'ben'),
+    act: (w) => w.people.anna.post('/api/reservations', { ...THU, claim: true }),
+    told: (_w, _c, reply) => ({ ben: { title: 'Anna vraagt je om akkoord', body: /vervalt een dag van je vaste reservering/, url: '/#/inbox', tag: `reservation-${resIdOf(reply)}` } }),
+  },
+  {
+    name: '10. the 409 that offers a claim sends nothing, and neither does a claim that is refused',
+    status: 409,
+    prepare: (w) => seriesOf(w, 'ben'),
+    act: (w) => w.people.anna.post('/api/reservations', THU),
+    told: () => ({}),
+  },
+  {
+    name: '10. the holder approves: the person who asked hears that the time is theirs',
+    status: 200,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.ben.post(`/api/reservations/${c.claimId}/approve`, {}),
+    told: (w, c) => ({
+      anna: { title: 'Ben ging akkoord met je aanvraag', body: /is nu een bevestigde reservering van jou/, url: new RegExp(`^/#/\\?view=day&date=${day(w, THU.start)}`), tag: `reservation-${c.claimId}` },
+    }),
+  },
+  {
+    name: '10. the holder declines: the person who asked hears it, and is sent to the Inbox',
+    status: 200,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.ben.post(`/api/reservations/${c.claimId}/decline`, {}),
+    told: (_w, c) => ({ anna: { title: 'Ben wees je aanvraag af', body: /De vaste reservering van Ben blijft staan/, url: '/#/inbox', tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. the person who asked withdraws: the holder hears it',
+    status: 204,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.anna.del(`/api/reservations/${c.claimId}`),
+    told: (_w, c) => ({ ben: { title: 'Anna trok een aanvraag in', body: /Je vaste reservering blijft staan/, url: '/#/inbox', tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. an admin withdraws a claim: the holder and the person who asked both hear it',
+    status: 204,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.admin.del(`/api/reservations/${c.claimId}`),
+    told: (_w, c) => ({
+      ben: { title: 'Admin trok een aanvraag in', url: '/#/inbox', tag: `reservation-${c.claimId}` },
+      anna: { title: 'Admin trok je aanvraag in', body: /Je aanvraag voor/, url: '/#/inbox', tag: `reservation-${c.claimId}` },
+    }),
+  },
+  {
+    name: '10. the holder cancels the date a claim asks for: the claim confirms itself and the person who asked is told',
+    status: 204,
+    prepare: async (w) => {
+      const c = await claimOf(w);
+      return { ...c, occurrence: one<{ id: number }>(w.h.t.db, 'SELECT id FROM reservations WHERE series_id = ? ORDER BY start_utc LIMIT 1', c.id)?.id };
+    },
+    act: (w, c) => w.people.ben.del(`/api/reservations/${c.occurrence}`),
+    told: (_w, c) => ({ anna: { title: 'Je aanvraag is bevestigd', body: /was vrijgekomen en is nu een bevestigde reservering van jou/, url: /^\/#\/\?view=day&date=/, tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. the holder is deactivated: the claim confirms itself and the person who asked is told (the holder is not)',
+    status: 200,
+    prepare: (w) => claimOf(w),
+    act: (w) => w.people.admin.patch(`/api/admin/users/${w.people.ben.id}`, { active: false }),
+    told: (_w, c) => ({ anna: { title: 'Je aanvraag is bevestigd', url: /^\/#\/\?view=day&date=/, tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. an admin approves for a holder who is no longer active: the person who asked hears it, in the admin\'s name',
+    status: 200,
+    prepare: async (w) => {
+      const c = await claimOf(w);
+      run(w.h.t.db, 'UPDATE users SET active = 0 WHERE id = ?', w.people.ben.id);
+      return c;
+    },
+    act: (w, c) => w.people.admin.post(`/api/reservations/${c.claimId}/approve`, {}),
+    told: (_w, c) => ({ anna: { title: 'Admin ging akkoord met je aanvraag', url: /^\/#\/\?view=day&date=/, tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. a preview of a change of the series that would free the slot tells nobody',
+    status: 200,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.ben.patch(`/api/series/${c.id}`, { weekdays: [0], from: '2026-06-15', preview: true }),
+    told: () => ({}),
+  },
+  {
+    name: '10. a change of the series that frees the slot: the claim confirms itself and the person who asked is told',
+    status: 200,
+    prepare: (w) => claimOf(w),
+    act: (w, c) => w.people.ben.patch(`/api/series/${c.id}`, { weekdays: [0], from: '2026-06-15' }),
+    told: (_w, c) => ({ anna: { title: 'Je aanvraag is bevestigd', url: /^\/#\/\?view=day&date=/, tag: `reservation-${c.claimId}` } }),
+  },
+  {
+    name: '10. a claim whose start has passed lapses by itself: nobody is told',
+    status: 200,
+    prepare: async (w) => claimOf(w),
+    act: async (w) => {
+      w.h.t.clock.set('2026-06-18T07:30:00.000Z');
+      return w.people.ben.get('/api/inbox');
+    },
+    told: () => ({}),
+  },
 ];
 
 // ------------------------------------------------------------------ the five checks
@@ -1054,6 +1173,9 @@ test('the list on the Account page mentions every event of the table, so a new e
     'damage.created': [/meldt nieuwe schade aan de auto/],
     'series.changed': [/wijzigt of stopt een van je vaste reserveringen/],
     'series.conflict': [/al iets op staat/],
+    'claim.created': [/vraagt je om akkoord voor een dag van je vaste reservering/],
+    'claim.answered': [/goedgekeurd, afgewezen of vanzelf bevestigd/],
+    'claim.withdrawn': [/trekt die aanvraag in/],
   };
   assert.deepEqual(Object.keys(listed).sort(), Object.keys(EVENTS).sort());
   for (const [kind, patterns] of Object.entries(listed)) {
@@ -1066,6 +1188,9 @@ test('the list on the Account page mentions every event of the table, so a new e
 test('the event table covers every event and each row gives a screen of the app, a tag within the limit and a text', () => {
   const sample = { id: 1, userId: 2, userName: 'Ben', createdBy: 3, createdByName: 'Anna', status: 'pending' as const, start: '2026-06-17T10:00:00.000Z', end: '2026-06-17T12:00:00.000Z', note: '' };
   assert.deepEqual(Object.keys(EVENTS).sort(), [
+    'claim.answered',
+    'claim.created',
+    'claim.withdrawn',
     'damage.created',
     'fuel.changed',
     'fuel.created',

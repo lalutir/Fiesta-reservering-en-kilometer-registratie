@@ -15,6 +15,11 @@ export function adminLogin(): { username: string; password: string } {
 /** Open the app, sign in through the real form and wait for the bar of places. */
 export async function signInAsAdmin(page: Page): Promise<void> {
   const { username, password } = adminLogin();
+  await signIn(page, username, password);
+}
+
+/** The same for any person of the throw-away database. */
+export async function signIn(page: Page, username: string, password: string): Promise<void> {
   await page.goto('/');
   await page.getByLabel('Gebruikersnaam').fill(username);
   await page.getByLabel('Wachtwoord', { exact: true }).fill(password);

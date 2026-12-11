@@ -33,6 +33,17 @@ plus an admin page for the person who manages it.
   The *Vaste reserveringen* screen (a link on *Boeken*) lists them, an admin sees everybody's, and every
   date shows a repeat mark in the Agenda. See *Standing reservations (schema v9)* in
   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 18.
+- **Asking for a time that a standing reservation holds (aanvraag, schema v10).** When your own slot collides with nothing
+  but unstarted dates of one other person's standing reservation (and no drive is registered on them), the *Boeken*
+  form offers *Vraag <naam> om akkoord*. That makes a pending reservation of yours that names the holder; it blocks
+  nothing. The holder answers in the Inbox. **Approving releases the whole occurrence**: the date is deleted and recorded
+  as released, so it is never booked again, and your request becomes a confirmed reservation. An occurrence is not shortened
+  or split (that is a follow-up decision). A request also confirms itself, and you are told, when the time becomes free some
+  other way (the holder cancels or moves the date, changes or stops the series, is deactivated, or another request on the
+  same time is approved). An admin answers only for a holder who is no longer active. You can withdraw a request; one whose
+  start has passed lapses. At most 5 open requests per person, and no two open requests of yours at overlapping times.
+  Anything else that collides (a one-off reservation, two holders, your own series, a started date) stays the plain
+  "that time is taken". See *Claims on standing reservations (schema v10)* in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 - **Drive log with kilometres.** A separate record of who *actually* drove and when. Every
   finished drive needs both odometer readings, and the kilometres count for the person who
   drove. A reservation card has a **Register km** button (from 30 minutes before it starts) that
@@ -277,6 +288,16 @@ plus an admin page for the person who manages it.
   the real call cannot disagree; the log line and the push come after the commit and never on a preview, and every
   refusal of a preview is an answer of 200 with the reason as data. There is one mutable rule row per series: it is the
   rule as it is now, not a history.
+- **A claim is a pending reservation that names the holder, and one function settles them all.** `src/claim-rules.ts`
+  is the pure rule (`evaluateClaim`: is every collider an unstarted, drive-free occurrence of one other person's series?);
+  `src/claims.ts` is the SQL (all confirmed overlaps, the limits, approval, the admin list of released dates, the DTO
+  extras). The only schema change is one nullable column, `reservations.claim_holder_id`; a claim's state (open,
+  confirmed, declined, expired) is derived from its status and start, and the column stays after the answer so the app can
+  say *Overgenomen van <naam>*. Approval re-checks everything inside one `BEGIN IMMEDIATE` and never trusts the browser:
+  the server decides again whether a `claim: true` is allowed. `settleClaims` opens no transaction of its own; it runs
+  inside the transaction of every path that can free a slot (cancelling or editing a confirmed reservation, changing or
+  stopping a series, deactivating a person, approving a claim) and confirms claims oldest first, so a series preview that
+  runs the real path rolls it back too. A test scans `src/` so that a new writer of reservations cannot forget it.
 - **Upgrades keep a copy.** Before the first migration that changes an existing database the app
   writes `backups/pre-migrate-v<old>.db`.
 - The Inbox tab and its badge show suggestions waiting for your answer; the Drives tab and its
@@ -346,7 +367,8 @@ src/        server (TypeScript, run directly by Node in dev, compiled to dist/ f
   feedback.ts the feedback routes, limits and duplicate guard       github.ts   the only code that calls GitHub
   feedback-text.ts  the pure text rules and the issue body writer
   series.ts   standing reservations: routes, top-up, preview     series-rule.ts  the pure rule maths and SERIES_LIMITS
-  db.ts       the only file that touches node:sqlite (schema v9, migrations)
+  claims.ts   claims on a standing reservation: SQL, approve, settle    claim-rules.ts  the pure rule: is a slot claimable
+  db.ts       the only file that touches node:sqlite (schema v10, migrations)
 shared/     time.js: time zone, DST, calendar-month and calendar-date maths, and the Dutch date display;
             format.js: euro, litres, price per litre and kilometres as integers written the Dutch way.
             Both are used by the server and the browser
@@ -458,6 +480,13 @@ for uncaught errors and requests to other sites by hand): every list screen show
 request on Start costs only its own block, and a slow screen shows a loading status first. `e2e/undo.spec.ts` files a damage report and
 deletes it: it leaves the screen at once without a request, *Ongedaan maken* brings it back (and a reload still shows it), and the
 delete is sent when the person walks to another place. They share `e2e/session.ts` for signing in.
+
+`e2e/claims.spec.ts` asks the holder of a standing reservation for their time, with two people at once: the holder is a second member in a
+second browser context (made, signed in and removed again by `e2e/household.ts`, because a series is for yourself only), the admin asks on
+*Boeken*, the holder says yes in the Inbox, and the time ends up as the admin's in the Agenda. That journey meets one designed `409`
+(the answer to `POST /api/reservations` that carries the offer), which the guard would otherwise fail on. A spec has to opt in with
+`problems.claimOffers` (`forgiveClaimOffers` in `e2e/fixtures.ts`; the default is off): it forgives that one response and its one
+console line, nothing else, and `e2e/guard.spec.ts` checks that a second 409, another path, another method or a 500 still fail.
 
 The suite uses its own ports (4173 for the app, 4174 for the GitHub stand-in; `E2E_PORT` and `E2E_GITHUB_PORT` change them) and
 its own data folder. If the browser Playwright wants cannot be
@@ -622,6 +651,14 @@ backups, updates and a monthly cost estimate (about $4-6).
   repeat icon was drawn from memory, not copied from the Lucide source (see [docs/third-party.md](docs/third-party.md)).
   Nothing was tried on a real phone, with a screen reader, with real push delivery of the two new notifications, or in
   WebKit or Firefox.
+- **Claims on a standing reservation.** Approving deletes the whole occurrence, it is not shortened or split, so a
+  request for two hours of a six-hour date takes all six; the released date is never booked again. Only one holder
+  per request (dates of two people in one slot stay the plain "taken"), no claim on a one-off reservation, none made for
+  somebody else, none over a date that has started or has a drive. Two people can ask for one time; after one is approved
+  the other stays pending, shown as no longer possible, until the holder declines it (no automatic decline, no extra
+  push). A request cannot be edited: withdraw it and ask again. The token API and the calendar feed show no request
+  data (the feed lists your own waiting request as tentative). Nothing was tried on a real phone, with a screen reader,
+  with real push delivery of the three new notifications, or in WebKit or Firefox.
 - **Tokens and the calendar feed.** Read only: no scopes, no expiry, no CORS (callers are servers, not
   browsers) and no global off switch (revoke the tokens in the admin Users tab, and each person turns their
   link off). The limits (60 requests a minute per token, 30 failed attempts per address in 15 minutes, one

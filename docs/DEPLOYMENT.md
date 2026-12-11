@@ -1291,6 +1291,74 @@ mark; [ ] *Vaste reserveringen* lists it and *Serie stoppen* removes the future 
 **Not verified:** real phones and a screen reader on the new screens, real push delivery of the two new
 notifications, Docker, Caddy, and the live database (the upgrade is tested on synthetic v8 files and a v8 backup).
 
+### Claims on standing reservations (schema v10)
+
+**Updating from the version with standing reservations (schema v9).** The first start of this version upgrades the
+database once more, to schema v10: one new nullable column on `reservations` (`claim_holder_id`, with a check that keeps it to a reservation
+the person made for themselves, naming somebody else and never part of a series) and one partial index. No table is added, nothing is rewritten
+and nothing is back-filled: every reservation that exists keeps `claim_holder_id` empty, and nobody has a claim until
+they ask for one. The same rules apply as for the earlier upgrades, with another copy, `/data/backups/pre-migrate-v9.db`:
+
+- Take a backup first (section 12). Right before the upgrade the app writes a full copy of the database as it was
+  to `/data/backups/pre-migrate-v9.db`, once, not rotated and not deleted by the daily clean-up. It holds password
+  hashes, token digests and calendar secrets like every backup, so treat it as a secret and delete it
+  (`docker compose exec app rm /data/backups/pre-migrate-v9.db`) once you are happy with the new version. If it
+  cannot be written (disk full) the app refuses to start and the database is left untouched.
+- **Going back:** stop the app, restore that file with the restore command from section 11, and start the
+  previous version. That loses everything written after the upgrade: every claim, and the occurrences that approving a
+  claim deleted (with the record that the date was released), so the holder would have to book those dates again by hand.
+  An older app refuses to open a v10 database. If you go back and later try the update again, delete
+  `pre-migrate-v9.db` first: the app never overwrites an existing copy.
+- If you come from an older version than v9, the app upgrades straight to v10 in one start and writes only the copy
+  of the version it found.
+- The phones pick up the new screens by themselves: the app files are cached under a new name (`car-static-v13`).
+  A phone that has not reloaded yet cannot offer the request; it keeps showing the plain "that time is taken" message.
+
+**What it does.** When a member's own slot collides with nothing but dates of one other person's standing reservation (none
+of them started, none with a drive registered), the "that time is taken" answer carries an offer, and the form shows
+*Vraag <naam> om akkoord*. Asking makes a **pending reservation of the person who asks** that names the holder: it blocks
+nothing. The holder sees it in the Inbox (*Aanvragen voor je vaste reserveringen*), and the person who asked sees it under
+*Jouw aanvragen*.
+
+- **Approving releases the whole occurrence.** In one transaction the app checks everything again (the claim is still
+  pending and has not started, the person who asked is still active, every reservation in the slot is an unstarted,
+  drive-free occurrence of that holder's series and nothing else is there), then **deletes each touched occurrence and
+  records the date as *released*** in `reservation_series_skips`, with the person who answered. A released date is never
+  booked again: not by the top-up, not by *Deze en alle volgende*, not by a later top-up. The claim becomes a confirmed
+  reservation of the person who asked. An occurrence is not shortened or split: if the request was for two hours of a
+  six-hour date, the whole date goes. Shortening or splitting is a decision for later.
+- **A claim confirms itself when the slot becomes free**, whoever frees it: the holder cancels or moves the date, a
+  *Deze en alle volgende* or *Serie stoppen* removes it, the holder is deactivated, or another claim on the same slot is
+  approved. One function does this inside the transaction of every change that can free a slot, oldest claim first, so
+  one freed slot confirms exactly one claim. The person who asked is told, and the app writes one `claim.settled` log
+  line (the claim, the person who asked, the holder and the person who made the change, ids only), the only trace of why
+  a claim changed when nobody answered it. An answer is logged as `reservation.approved` or `reservation.declined` with
+  `claim: true` (and, when approving, the number of dates released).
+- **Who answers.** Only the holder; an admin only when the holder is no longer active (from the admin *Reserveringen*
+  table, the admin's own Inbox does not list it). Never the person who asked. The person who asked (or an admin) can
+  withdraw it. A claim whose start has passed has lapsed: it reads as expired, drops out of the Inbox, and nobody is told.
+- **Limits.** At most 5 open claims per person (a constant in `src/series-rule.ts`, next to the series limits),
+  and no two open claims of one person with overlapping times. Two different people may each ask for the same slot; once
+  one is approved the other stays pending, is shown as no longer possible, and the holder can decline it.
+- **Retention.** A claim is a reservation row and is purged by its end like any other; a released date is purged like any
+  skip record, by its date. There is no new counter in the purge result, the CLI line or the admin Retention tab. The admin
+  *Reserveringen* tab lists the released dates (which date of whose series, who released it, when).
+- **Pushes**, in the Dutch text module and switched off with `PUSH_ENABLED=false` like the others: the holder gets one
+  push per claim (however many dates it touches), the person who asked hears when it is approved, declined or confirmed
+  by itself, and the holder (and the person who asked, when an admin did it) hears when it is withdrawn. Never the person
+  who did it. A lapsing claim sends nothing.
+- **Unchanged:** a collision with a one-off reservation, with dates of two holders, with the person's own series, with a
+  started occurrence or with one that has a drive stays the plain "that time is taken" answer. The token API and the
+  calendar feed show no claim data to anyone but the person who asked (the feed lists her own waiting claim as tentative).
+
+**Checklist after the update:** [ ] `docker compose exec app ls -l /data/backups` lists `pre-migrate-v9.db`;
+[ ] two members: one has a standing reservation, the other tries to book a time inside it, taps *Vraag <naam> om akkoord*,
+and the holder sees it in the Inbox and approves; the date is gone from the series and does not come back at the next
+start-up.
+
+**Not verified:** real phones and a screen reader on the new screens, real push delivery of the three new notifications,
+Docker, Caddy, and the live database (the upgrade is tested on synthetic v9 files and a v9 backup).
+
 ### Switching things off
 
 - Reminders and every other push (a new fill-up, and everything somebody else does on your behalf):

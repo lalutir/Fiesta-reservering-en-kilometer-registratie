@@ -36,6 +36,11 @@ export interface ReservationRow {
   series_date: string | null;
   /** 1 when this occurrence was changed on its own (its time or note), 0 otherwise. Always 0 outside a series. */
   series_edited: number;
+  /**
+   * The person whose standing reservation this reservation asks for (a claim, claims.ts); NULL for every other reservation.
+   * Only on a reservation the holder's occurrences overlap: user_id (the asker) is never the holder, and created_by is the asker.
+   */
+  claim_holder_id: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -60,7 +65,10 @@ export interface SeriesRow {
   updated_at: string;
 }
 
-/** A date of a series that is not booked: cancelled by a person (reason 'cancelled'), or left out ('conflict', 'invalid_time'). by_user_id NULL = the system. */
+/**
+ * A date of a series that is not booked: cancelled by a person (reason 'cancelled'), given to somebody who asked for the slot
+ * ('released', by_user_id = the person who approved the claim), or left out ('conflict', 'invalid_time'). by_user_id NULL = the system.
+ */
 export interface SeriesSkipRow {
   series_id: number;
   series_date: string;
@@ -590,6 +598,22 @@ export const MIGRATIONS: readonly string[] = [
     CHECK (series_edited IN (0, 1))
     CHECK (series_id IS NOT NULL OR series_edited = 0);
   CREATE UNIQUE INDEX reservations_series_date ON reservations(series_id, series_date) WHERE series_id IS NOT NULL;
+  `,
+
+  // 10: a claim on a slot held by a standing reservation. Additive: one nullable column and one partial index, nothing
+  // existing is rewritten, so every reservation that exists keeps claim_holder_id NULL and stays what it was.
+  // A claim is a PENDING reservation of the person who asks (user_id = created_by = the requester, never a suggestion for
+  // somebody else, never an occurrence itself) that names the person whose standing reservation it asks for (claim_holder_id).
+  // It blocks nothing while it is pending. The holder approves (the occurrences it touches are released, claims.ts) or
+  // declines it; the column stays after the answer, so the app can still say "overgenomen van <naam>". The state of a claim
+  // (open, confirmed, declined, expired) is derived from status and start_utc, as for a suggestion. The CHECK keeps the
+  // shape honest: not for yourself, made by the requester, never part of a series. Nothing else is stored: the occurrences
+  // a claim touches are worked out from the times on every read, and the dates it released are skip records of the series
+  // (reason 'released', free text validated in code, so no change to reservation_series_skips).
+  `
+  ALTER TABLE reservations ADD COLUMN claim_holder_id INTEGER REFERENCES users(id)
+    CHECK (claim_holder_id IS NULL OR (claim_holder_id != user_id AND created_by = user_id AND series_id IS NULL));
+  CREATE INDEX reservations_claim_holder ON reservations(claim_holder_id, start_utc) WHERE claim_holder_id IS NOT NULL;
   `,
 ];
 
