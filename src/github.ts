@@ -15,7 +15,11 @@
 //    itself from the configured repository), and so is any error text: a failure is only a kind and a status.
 //  - checkRepo: whether the repository is private, and the expiry of the token (the header
 //    github-authentication-token-expiration) when it is there and can be read.
+//  - listIssues, getIssue, commentOnIssue (the bug report from an error, src/error-report.ts): of an issue only its number,
+//    whether it is open or closed, and, in the list, the fingerprint on the first line of its body. Nothing else that is
+//    in an issue (a title, a body, a label, who wrote it) is read or kept: whatever is there was typed by somebody.
 import { isAllowedGithubBase, type GithubConfig } from './config.ts';
+import { AUTO_REPORT_LABEL, FINGERPRINT_LINE_RE } from './feedback-text.ts';
 
 /** The API version this code was written against. Sent with every call; one constant so a test pins it. */
 export const GITHUB_API_VERSION = '2022-11-28';
@@ -111,18 +115,14 @@ function failureOf(res: Response): GithubFailure {
   return new GithubFailure('unavailable', status);
 }
 
-/**
- * Create an issue in the configured repository. Resolves to the issue number, or throws a GithubFailure.
- * The title and body are used exactly as given: making them safe is src/feedback-text.ts's job.
- */
-export async function createIssue(fetchFn: typeof fetch, cfg: GithubConfig, issue: IssueInput): Promise<{ number: number }> {
-  const url = repoUrl(cfg, '/issues');
-  let res: Response;
+/** One call on the repository. The address, the headers, the redirect rule and the timeout are decided here and nowhere else. */
+async function call(fetchFn: typeof fetch, cfg: GithubConfig, method: 'GET' | 'POST', suffix: string, body?: unknown): Promise<Response> {
+  const url = repoUrl(cfg, suffix);
   try {
-    res = await fetchFn(url, {
-      method: 'POST',
-      headers: headersFor(cfg, true),
-      body: JSON.stringify({ title: issue.title, body: issue.body, labels: issue.labels }),
+    return await fetchFn(url, {
+      method,
+      headers: headersFor(cfg, body !== undefined),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       redirect: 'manual',
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
@@ -130,19 +130,85 @@ export async function createIssue(fetchFn: typeof fetch, cfg: GithubConfig, issu
     // Timeout, no connection, a refused address: the cause is not interesting and could name the host.
     throw new GithubFailure('unavailable', 0);
   }
-  if (!res.ok) {
-    discard(res);
-    throw failureOf(res);
-  }
-  let data: unknown;
+}
+
+/** Throw what an answer that is not a success means, after giving the connection back. */
+function ensureOk(res: Response): void {
+  if (res.ok) return;
+  discard(res);
+  throw failureOf(res);
+}
+
+/** The body of an answer as JSON; one that is not JSON is an answer GitHub did not give properly. */
+async function readJson(res: Response): Promise<unknown> {
   try {
-    data = await res.json();
+    return await res.json();
   } catch {
     throw new GithubFailure('unavailable', res.status);
   }
-  const number = (data as { number?: unknown } | null)?.number;
+}
+
+/**
+ * Create an issue in the configured repository. Resolves to the issue number, or throws a GithubFailure.
+ * The title and body are used exactly as given: making them safe is src/feedback-text.ts's job.
+ */
+export async function createIssue(fetchFn: typeof fetch, cfg: GithubConfig, issue: IssueInput): Promise<{ number: number }> {
+  const res = await call(fetchFn, cfg, 'POST', '/issues', { title: issue.title, body: issue.body, labels: issue.labels });
+  ensureOk(res);
+  const number = ((await readJson(res)) as { number?: unknown } | null)?.number;
   if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) throw new GithubFailure('unavailable', res.status);
   return { number };
+}
+
+/** The number of an issue as it may go into an address: a positive safe integer, whatever the caller passes. */
+function issuePath(number: number): string {
+  if (!Number.isSafeInteger(number) || number < 1) throw new GithubFailure('rejected', 0);
+  return `/issues/${number}`;
+}
+
+export interface ListedIssue {
+  number: number;
+  state: 'open' | 'closed';
+  /** The 16 hex characters of the fingerprint on the first line of the body. */
+  marker: string;
+}
+
+/**
+ * The issues of a bug report that GitHub knows (label auto-report, open and closed, the newest 100), as number, state and
+ * fingerprint. An item is only listed when its body STARTS with the fingerprint line the app writes (FINGERPRINT_LINE_RE),
+ * so an issue that merely mentions one, or a pull request, is not taken for a report.
+ */
+export async function listIssues(fetchFn: typeof fetch, cfg: GithubConfig): Promise<ListedIssue[]> {
+  const res = await call(fetchFn, cfg, 'GET', `/issues?state=all&labels=${encodeURIComponent(AUTO_REPORT_LABEL)}&per_page=100`);
+  ensureOk(res);
+  const data = await readJson(res);
+  if (!Array.isArray(data)) throw new GithubFailure('unavailable', res.status);
+  const listed: ListedIssue[] = [];
+  for (const item of data as unknown[]) {
+    if (item === null || typeof item !== 'object') continue;
+    const { number, state, body, pull_request: pullRequest } = item as { number?: unknown; state?: unknown; body?: unknown; pull_request?: unknown };
+    if (pullRequest !== undefined || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) continue;
+    if ((state !== 'open' && state !== 'closed') || typeof body !== 'string') continue;
+    const marker = FINGERPRINT_LINE_RE.exec(body.slice(0, 120))?.[1];
+    if (marker !== undefined) listed.push({ number, state, marker });
+  }
+  return listed;
+}
+
+/** Is this issue open or closed? A 404 or 410 (a repo-kind failure) means it is gone. */
+export async function getIssue(fetchFn: typeof fetch, cfg: GithubConfig, number: number): Promise<{ state: 'open' | 'closed' }> {
+  const res = await call(fetchFn, cfg, 'GET', issuePath(number));
+  ensureOk(res);
+  const state = ((await readJson(res)) as { state?: unknown } | null)?.state;
+  if (state !== 'open' && state !== 'closed') throw new GithubFailure('unavailable', res.status);
+  return { state };
+}
+
+/** Add one comment to an issue. The text is used exactly as given (src/error-report-text.ts makes it safe). */
+export async function commentOnIssue(fetchFn: typeof fetch, cfg: GithubConfig, number: number, body: string): Promise<void> {
+  const res = await call(fetchFn, cfg, 'POST', `${issuePath(number)}/comments`, { body });
+  ensureOk(res);
+  discard(res);
 }
 
 /**
@@ -170,12 +236,7 @@ export async function checkRepo(fetchFn: typeof fetch, cfg: GithubConfig): Promi
   const unreachable: RepoCheck = { status: 'unreachable', private: null, tokenExpiresAt: null };
   let res: Response;
   try {
-    res = await fetchFn(repoUrl(cfg, ''), {
-      method: 'GET',
-      headers: headersFor(cfg, false),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-    });
+    res = await call(fetchFn, cfg, 'GET', '');
   } catch {
     return unreachable;
   }

@@ -431,6 +431,7 @@ Treat a new Caddy minor the same way (edit the `image:` line).
 | The Account page says this browser's push service is not supported | Only Google (Chrome, Edge, Android), Apple, Mozilla and Microsoft push services are used (section 18). |
 | A calendar app says the address does not work, or the token API answers 401 or 404 | The calendar address was replaced or turned off (*Nieuwe link maken* kills the old one at once), the person was deactivated, or the address is not the `https://` one. A token answers 401 when it was revoked, its owner was deactivated or an admin reset their password. Both answer 429 after 30 failed attempts from one address in 15 minutes; that clears by itself (section 18). |
 | A person sees "De koppeling met GitHub is niet meer geldig. Vraag een admin die te vernieuwen", or the admin check says "GitHub neemt het token niet aan" (*token refused*) | The fine-grained token in `.env` expired, was revoked or is wrong. Make a new one with **Issues: Read and write** for this repository only, replace `GITHUB_TOKEN`, `docker compose up -d` (section 18, *Feedback to GitHub*). `docker compose logs app \| grep feedback.failed` shows the status. |
+| Reports of errors never arrive or fail, but feedback works | The label `auto-report` may not exist (create it, section 18, *Bug reports from errors*), `ERROR_REPORTS` may be `off`, or a person has chosen *Nooit* on that device. `docker compose logs app \| grep error_report` shows `error_report.failed` with a reason and a status, or `error_report.rate_limited` (3 an hour and 10 a day per person, 20 a day for the household). |
 | Feedback says the repository was not found, but it exists | `GITHUB_REPO` is mistyped, or the repository is private and the token has no access to it (GitHub answers 404 for both). Check `docker compose exec app printenv GITHUB_REPO` and the token's *Repository access*. |
 | The container stops at start with "GitHub feedback needs GITHUB_TOKEN and GITHUB_REPO together" | Only one of the two is filled in in `.env`, so the container keeps restarting and the site shows an error until you fix it. Fill in both or empty both. On your own computer: an exported `GITHUB_TOKEN` (the GitHub CLI sets it) without `GITHUB_REPO` does the same to `npm run dev`; `unset GITHUB_TOKEN`. |
 | Times look an hour off | `HOUSEHOLD_TZ` is wrong in `.env`; times are shown in that zone whatever the phone is set to. |
@@ -1231,6 +1232,89 @@ header is there and parses); whether an inaccessible private repository is answe
 (secondary) rate limits stop an issue now and then (the app answers *wait a moment*); and how this looks and feels on
 a real phone and with a screen reader.
 
+### Bug reports from errors (no database change)
+
+**Updating from the version with feedback to GitHub.** There is no migration: the schema stays at v10, no `pre-migrate`
+copy is written, and a backup holds nothing of this (the trail of steps lives in the browser's session and the server
+ring in memory). The feature rides on the GitHub link of the previous subsection: it needs `GITHUB_TOKEN` and
+`GITHUB_REPO`, and it has one extra setting, `ERROR_REPORTS` (`on` by default, `off` is a silent kill switch). Without the
+GitHub link, or with `ERROR_REPORTS=off`, nothing is offered, the browser keeps no trail of steps and
+`POST /api/feedback/error` answers `503` (`error_report_not_configured`). A value that is neither on nor off is a start-up
+error that never prints the value.
+
+What it does: when something goes wrong in the app that is probably a bug, the app offers the sheet *Er ging iets mis*.
+It shows what will be sent, and *Melden* makes an issue in your repository under your account. Offered: an uncaught error
+or an unhandled failed task with a place in the app's own code, a screen the shell could not draw, an answer of the
+server with status 500, 501 or 507, and a successful answer that is not the JSON the app expects. An API failure counts
+only when the answer carries the app server's own `X-Request-Id`: an error page from a proxy or a captive portal has
+none, so it is never mistaken for a bug. Not offered, never: 400, 401, 403, 404, 409, 422 and 429, being offline, a
+request that was aborted, browser noise (`ResizeObserver`, a cross-origin `Script error.`, browser extensions), and
+anything the app already explains in a Dutch sentence. 502, 503 and 504 only appear in the person's steps.
+
+**1. Create the label `auto-report` first** (*Issues > Labels > New label*), next to `via-app`. Every report carries
+`bug`, `via-app` and `auto-report`; the app never creates a label, and what GitHub does with an issue that names a label that
+does not exist was **not verified**. The `auto-report` label is also how the app finds an issue again after a restart.
+
+**2. What you see as the owner.** An issue titled `{display name} - {generated title}`, for example
+`Anna - Fout op Ritten: POST /api/usage gaf 500`, built only from fixed words, the name of the error, a file of the
+app, the screen and the status. The body has English headings: *What happened*, *Steps before the error* (numbered, with
+how many seconds before the error), *Technical details* (kind, the error without anything typed, up to 8 frames of the
+app's own code, the request id, the status and, for a server error, what the server itself recorded about that same call),
+*Context* (app version, screen, browser and system family, size of the screen as phone, tablet or computer, installed or
+in a tab, online, the service worker's cache name, UTC time, how often it was seen) and *Reporter note* (what the person
+typed, if anything). Everything that is not a fixed line is inside a code fence, so nothing in it can mention
+anybody, link, show an image or break out. The first line is a marker `<!-- error-fingerprint: 0123456789abcdef -->` made
+by the server from the kind of error, its normalised message, the first frame of the app (without line numbers), the
+route and the status.
+
+**3. The same bug twice.** The first report makes the issue. The same fingerprint from another person adds exactly one
+comment to the open issue (who, when, their steps, the app version); the same person again within 24 hours changes nothing
+and uses no limit. If the matching issue is closed the app makes a new one that says *Previously reported as #N
+(closed)* and later reports comment on the new one. After a restart the app reads the first 100 issues with the label
+`auto-report` once, trusts only the marker, the number and the open or closed state, and **never creates an issue
+blind**: when that read fails the report fails (the person can try again) and nothing is created. The first 100 limit means
+that an older issue can be missed after a restart and reported again; close what you have fixed. The list is read again by
+the report that follows a creation whose answer was lost (no answer, a 5xx, an answer that was not the issue): GitHub may
+have made the issue anyway, and the marker then turns the retry into a comment instead of a second public issue. A clear
+refusal (a 4xx) made nothing and does not trigger that second read. A comment whose answer was lost cannot be checked this
+way, so a retry can add a second comment.
+
+**4. What is collected, and what never.** The person's steps are at most 30 and at most 10 minutes old, kept in the
+browser's session (one tab, cleared at sign-out, mirrored to `sessionStorage` only while reports are on) and sent only
+when a report is made: screen names (the screen and the `view` and `date` of an agenda, nothing else of the address),
+what was tapped only when the button has a fixed text of the app (never a name, note or amount; any other control is
+recorded as its role and screen), the name of a field that changed (never its value), sheets that opened and closed, the
+method, path without query, status, request id and duration of the app's own server calls, online or offline, a script
+that the content security policy blocked, and an update of the service worker. **Never:** anything typed or chosen in a
+field, a password field (it leaves no step at all), notes, other people's names, amounts, odometer readings, tokens, the
+secret calendar link, cookies, headers, the content of requests and answers, and screenshots. The server does not trust the
+browser for this: it checks the shape and the size (16 KB), removes control, bidirectional and invisible characters,
+redacts again and rebuilds the text itself. The sheet tells the person that the report is public and puts their name on it.
+
+**5. Each person chooses, per device.** On the Account page, *Fouten melden*: *Vraag eerst* (the default: the sheet),
+*Automatisch melden* (no sheet: the app reports and shows a message with the link; if it fails nothing is shown and it
+does not try again) or *Nooit*. The choice is stored in that browser only, so there is no household-wide default: to make your own
+phone automatic, press *Automatisch melden* there. The sheet is offered at most 3 times per visit, the same problem at most
+once in 10 minutes, never while another sheet is open and never when signed out; the shell's error screen gets a button
+*Meld dit probleem* for the same errors. Bearer tokens cannot send a report.
+
+**Limits, all in memory** (they start at zero after a restart, and two app containers would each have their own): 3
+reports per person per hour, 10 per person per day, 20 per day for the household, each answered with a Dutch 429 and
+`Retry-After` and no call to GitHub; they are separate from the feedback limits. A report that failed at GitHub counts, a repeat
+does not. The server keeps a ring of the last 200 server-side errors for one hour (request id, user, route, status, the
+name of the error and a redacted message of at most 200 characters, up to 8 frames of the app; never a body or a value) and
+attaches the record to a report only for the person whose call it was.
+
+**Logs.** `docker compose logs app | grep error_report` shows `error_report.created`, `error_report.commented`,
+`error_report.duplicate`, `error_report.rate_limited` and `error_report.failed` (with a reason code and the status,
+never GitHub's text, what was typed or the token). For a report of a failed request they carry `reportedRid`, the request id
+of that request (it is also in the issue, as *Request id*): `docker compose logs app | grep <that id>` finds the `error` line
+with the stack of the same request. A server-side failure while keeping the record of an error is logged as
+`error_ring.failed` (the name of the error only) and never changes the answer of the request.
+
+**Not verified** (nothing here ran against the real GitHub or a real phone): that a real token creates the issue and the
+comment, and what the issue looks like on GitHub; real iOS Safari error events; and the real false-positive rate.
+
 ### Standing reservations (schema v9)
 
 **Updating from the version with the feedback link or the access tokens (schema v8).** The first start of this
@@ -1366,6 +1450,8 @@ Docker, Caddy, and the live database (the upgrade is tested on synthetic v9 file
 - Tikkie: empty the three variables.
 - Feedback to GitHub: empty `GITHUB_TOKEN` and `GITHUB_REPO` in `.env`, then `docker compose up -d`; the row under Meer
   disappears and nothing is sent. Then revoke the token on GitHub.
+- Bug reports from errors: `ERROR_REPORTS=off` in `.env`, then `docker compose up -d`; nothing is offered or recorded in the
+  browser any more (the feedback form stays). Each person can also choose *Nooit* on the Account page, for that device.
 - Access tokens and calendar links have no global switch: revoke the tokens in the admin Users tab and have each
   person press *Link uitzetten* (a follow-up would be one setting that switches both off).
 - Nothing else needs a rollback; fuel costs, drafts, traffic tickets, the kilometre check and the Car tab are simply not used

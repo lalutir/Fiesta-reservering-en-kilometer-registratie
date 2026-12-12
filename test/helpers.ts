@@ -9,6 +9,7 @@ import { openDb, run, type Db } from '../src/db.ts';
 import type { Ctx } from '../src/http.ts';
 import { createUser } from '../src/users.ts';
 import { toB64u } from '../src/webpush.ts';
+import { createGithubFake } from '../scripts/github-stand-in.mjs';
 import { decryptPayload } from './webpush-peer.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -193,6 +194,32 @@ export function stubFetch(handler?: (call: StubCall) => Response | Promise<Respo
     return answer(call);
   };
   return { fetch: stub, calls, respond: (next) => void (answer = next) };
+}
+
+/**
+ * A fetch that answers like GitHub does for the issue calls (create, list, read, comment, close), from the same fake the smoke
+ * test and the browser suite talk to over HTTP (scripts/github-stand-in.mjs), so a test cannot pass against something GitHub does
+ * not do. No network is ever touched. `fake.model` holds the issues (seed one, close one, read the comments); `fake.calls()` what was asked.
+ */
+export function modelFetch(token: string = FAKE_GITHUB_TOKEN): { fetch: typeof fetch; fake: ReturnType<typeof createGithubFake> } {
+  const fake = createGithubFake({ token });
+  const stub: typeof fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const headers: Record<string, string> = {};
+    for (const [k, v] of new Headers(init?.headers).entries()) headers[k.toLowerCase()] = v;
+    const raw = init?.body;
+    let json: unknown = null;
+    if (typeof raw === 'string' && raw !== '') {
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        json = null;
+      }
+    }
+    const answer = fake.handle({ method: init?.method ?? 'GET', pathname: url.pathname, query: url.searchParams, json, headers });
+    return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), { status: answer.status, headers: { 'Content-Type': 'application/json', ...answer.headers } });
+  };
+  return { fetch: stub, fake };
 }
 
 /**

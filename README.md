@@ -155,6 +155,26 @@ plus an admin page for the person who manages it.
   Dutch sentence and the typed text stays in the form. Nothing is stored in the database. An admin can press
   **Controleer GitHub-koppeling** (admin Retention tab) for a read-only check. See *Feedback to GitHub* in
   [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 18.
+- **An error can be reported in one tap, with the person's last steps.** When something goes wrong in the app that is
+  probably a bug (an uncaught error, an unhandled failed task, a screen the shell could not draw, an answer of the
+  server with status 500, 501 or 507, or a successful answer that is not the JSON the app expects), the app offers the
+  sheet *Er ging iets mis*. It shows exactly what will be sent: a summary, the person's last steps (at most 30 and
+  at most 10 minutes old; each can be left out), the technical details of the error and a few facts about the device,
+  plus an optional note. *Melden* makes an issue in the same GitHub repository with the title
+  `{display name} - {generated title}` (for example `Anna - Fout op Ritten: POST /api/usage gaf 500`), the labels `bug`,
+  `via-app` and `auto-report`, and a body of English headings with everything that is not a fixed line inside a code
+  fence. The same bug again does not make a second issue: another person's report adds ONE comment to the open issue
+  (the same person again within 24 hours changes nothing), and a report that matches a closed issue makes a new one that
+  says *Previously reported as #N (closed)*. Each person chooses per device on the Account page: *Vraag eerst* (the
+  default), *Automatisch melden* or *Nooit*. **What is collected:** screen names (not what was on them), the text of a
+  button or link only when it is a fixed text of the app (never a name, note or amount), the field names that changed,
+  the method, path (without query), status, request id and duration of the app's own server calls, online or offline,
+  the error and the places in the app's code where it happened. **What is never collected:** anything typed or chosen
+  in a field, passwords (a password field leaves no step at all), notes, other people's names, amounts, odometer
+  readings, tokens, cookies, the secret calendar link, bodies and headers of calls, screenshots. The steps live in the
+  browser's session only (a tab, cleared at sign-out); the server stores nothing: no migration, no dependency, and
+  nothing in a backup. `ERROR_REPORTS=off` switches the whole thing off. See *Bug reports from errors* in
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), section 18.
 - **Six-month window.** You can see 6 months back and 6 months ahead, and you cannot create
   anything outside that. Everything that ended more than 6 months ago is deleted for good, every
   day and at start-up. There are two exceptions. A **damage report that is still open** is kept
@@ -276,6 +296,24 @@ plus an admin page for the person who manages it.
   they start again after a restart. No GitHub text and no token reaches an answer or a log line, and a failure never
   answers 401 (the app would take it for a signed-out session). A private repository is `GITHUB_REPO` plus a token
   and nothing else; the notice before sending is worded so that it stays true.
+- **Error reports: the browser records, the server is the guarantee.** `public/trace.js` keeps the ring of steps
+  (30 entries, 10 minutes, mirrored to `sessionStorage` only after `/api/auth/me` said reports are on, never throws, never
+  logs, passive capture listeners, no layout reads). `public/tracelabels.js` decides how a control is named: only by a
+  fixed string of `public/strings.js` (a template is recorded as the template, never with its values); any other control
+  is recorded as its role plus the screen. `public/errorreport.js` is the trigger matrix and the offer rules, and
+  `public/errorsheet.js` the sheet, which renders the very object that it posts. An API failure is offered only when the
+  answer carries the app server's own `X-Request-Id`, so an error page from a proxy or a captive portal is never
+  mistaken for a bug of the app, and 502, 503 and 504 are only counted in the steps. `shared/redact.js` (used by the
+  browser and the server) redacts paths and text and parses stack frames; the server does not trust it: `POST
+  /api/feedback/error` (`src/error-report.ts`) validates shape and size (16 KB), strips control, format and separator
+  characters, runs the redaction again, computes a fingerprint (`src/error-report-text.ts`: kind, error name, the message
+  with numbers, hex and quoted values removed, the first frame of the app without line numbers, the route template and the
+  status) and writes the issue with the same fence rule as feedback. The only machine marker is a line
+  `<!-- error-fingerprint: 16 hex -->` that the server made, and the only cross-link is the integer of a closed
+  predecessor. A ring of the last 200 server-side errors (`src/error-ring.ts`, one hour, memory only) supplies the server's
+  own record of a failed call, but only to the person whose call it was. Limits (3 an hour and 10 a day per person, 20 a
+  day for the household) are separate from the feedback limits and, like the ring and the issue pairing, live in
+  memory.
 - **A standing reservation is a rule plus ordinary reservations.** `src/series-rule.ts` is the pure maths (which
   dates a rule lands on, the wall-clock to UTC resolution, the clash intervals and the guard rails in one constant,
   `SERIES_LIMITS`); `src/series.ts` is the SQL and the routes. The booked dates are plain `reservations` rows with
@@ -366,17 +404,22 @@ src/        server (TypeScript, run directly by Node in dev, compiled to dist/ f
   calendar-texts.ts  the words of the calendar feed (in Dutch)
   feedback.ts the feedback routes, limits and duplicate guard       github.ts   the only code that calls GitHub
   feedback-text.ts  the pure text rules and the issue body writer
+  error-report.ts   POST /api/feedback/error: limits, dedupe, create or comment   error-report-text.ts  the pure report rules, fingerprint, issue body
+  error-report-titles.ts  the generated issue title (Dutch)                       error-ring.ts  the last 200 server errors, per person
   series.ts   standing reservations: routes, top-up, preview     series-rule.ts  the pure rule maths and SERIES_LIMITS
   claims.ts   claims on a standing reservation: SQL, approve, settle    claim-rules.ts  the pure rule: is a slot claimable
   db.ts       the only file that touches node:sqlite (schema v10, migrations)
 shared/     time.js: time zone, DST, calendar-month and calendar-date maths, and the Dutch date display;
-            format.js: euro, litres, price per litre and kilometres as integers written the Dutch way.
-            Both are used by the server and the browser
+            format.js: euro, litres, price per litre and kilometres as integers written the Dutch way;
+            redact.js: redaction of paths and text and the parsing of stack frames.
+            All are used by the server and the browser
 public/     the PWA (vanilla JavaScript modules, no build step; calendar.js is the pure date maths of the Agenda
             views, kmcheck.js the Kilometre check: prefill, warnings, the findings list; views/car.js the Car tab;
             views/stats.js the Statistics screen: inline-SVG bar charts and their tables;
             views/series.js the Vaste reserveringen screen and its change, stop and scope sheets; seriesform.js the
             weekly rule fields and the live preview, shared by Boeken and that screen;
+            trace.js and tracelabels.js the privacy-safe trail of steps, errorreport.js and errorsheet.js the
+            offer and the sheet of an error report;
             views/integrations.js the access token and calendar link cards of the Account page;
             nav.js the five places of the bar and the rail; ui.js and icons.js the shared components and the one
             icon set; theme.js, drafts.js, undo.js and storage.js the theme choice, unsent form input and
@@ -465,6 +508,15 @@ server breaks one promise.
 exactly one issue on a stand-in for GitHub (`scripts/github-stand-in.mjs`, started by `e2e/playwright.config.ts` on `127.0.0.1`, with a
 made-up token; the suite never reaches the real GitHub, whatever `GITHUB_TOKEN` your shell exports), and the person gets the thank-you
 with a link. Each phone project types its own words, because the server treats the same text within ten minutes as a repeat.
+
+`e2e/errorreport.spec.ts` provokes the bug report: a server answer of 500 that carries a request id (made with `page.route()`, a
+different request on each phone so the two are two bugs) opens the sheet, one step is left out, *Melden* posts exactly what was
+shown, and the same stand-in ends up with exactly one issue with the expected title, the labels and the marker; with the choice
+*Nooit* the same failure offers and sends nothing. The guard in `e2e/fixtures.ts` fails every other journey if a bug report is
+offered or sent, and a 500 stays a failure unless a spec names it: `problems.serverErrors` (`forgiveExpectedServerErrors`) forgives
+exactly one response and one console line per entry, by method and path, and `problems.reports` allows a report; both have self-tests
+in `e2e/guard.spec.ts`. `e2e/states.spec.ts` checks that the 500s of the loading and error states, which carry no request id of the
+server's own, offer nothing and send nothing.
 
 Four more specs look at what the design promises, in a real browser, at both phone widths. `e2e/touch-targets.spec.ts` measures
 every link, button and field on every key screen and on the four admin sections: at least 44 by 44 CSS px, apart from the
@@ -676,6 +728,16 @@ backups, updates and a monthly cost estimate (about $4-6).
   are per process and reset at a restart. The name `GITHUB_TOKEN` is also what the GitHub CLI and Codespaces export:
   an exported one without `GITHUB_REPO` stops `npm run dev` and `npm run cli` with a clear message. What people type
   is public when the repository is public. Nothing was tried on a real phone or with a screen reader.
+- **Error reports.** Never tried against the real GitHub or on a real phone: the tests, the smoke test and the browser suite use
+  stubs and the stand-in on `127.0.0.1`. Not verified: that a real token creates the issue and the comment, what GitHub does with the
+  label `auto-report` when it does not exist (create it first), real iOS Safari error events (what WebKit reports for a script error
+  or a rejection), and above all the **false-positive rate** in real use: the rules are narrow on purpose (an API failure is offered
+  only with the server's own request id and only for 500, 501 and 507), but only weeks of use can tell. The list that finds an
+  existing issue after a restart reads the first 100 issues with the label `auto-report`, so an older one can be missed and
+  reported again. The trail, the server ring and the limits are in memory: a restart empties them. Not covered, on purpose: the admin
+  page and the service worker are not instrumented, there are no screenshots or session replay, no third-party error service,
+  nothing is stored in the database, errors of background jobs on the server are not recorded, there is no per-category setting and
+  an issue is never closed by the app.
 - **Notifications are sent once**, after the change is saved, and not retried; a person without a
   device signed up hears nothing and finds it in the Inbox, on the Drives tab or on the History
   screen. There is no per-category mute (the switch is per device), a suggestion that nobody

@@ -74,6 +74,16 @@ export interface Config {
   tikkie: TikkieConfig | undefined;
   /** In-app feedback that becomes a GitHub issue; undefined (feature off) when GITHUB_TOKEN and GITHUB_REPO are not set. */
   github: GithubConfig | undefined;
+  /**
+   * The kill switch of the bug report from an error (ERROR_REPORTS, default on). It is the raw setting: the report is only
+   * possible with a link to GitHub as well, and errorReportsOn() is the one place that combines the two.
+   */
+  errorReports: boolean;
+}
+
+/** Can a person be offered a bug report of an error? The switch is on AND there is a link with GitHub to send it to. */
+export function errorReportsOn(config: Pick<Config, 'errorReports' | 'github'>): boolean {
+  return config.errorReports && config.github !== undefined;
 }
 
 /**
@@ -227,6 +237,7 @@ export function loadConfig(env: Env, overrides: Partial<Config> = {}): Config {
     pushSubject: pushSubject(env, pushEnabled),
     tikkie: tikkieConfig(env),
     github: githubConfig(env),
+    errorReports: boolEnv(env, 'ERROR_REPORTS', true),
   };
   return { ...config, ...overrides };
 }

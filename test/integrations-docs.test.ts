@@ -136,7 +136,8 @@ test('the log events the guide tells an operator to watch are the ones the code 
   assert.match(guide, /`tokensRevoked`/);
   assert.ok(read('src/users.ts').includes('tokensRevoked'), 'the user lines carry tokensRevoked');
   assert.ok(guide.includes('/api/calendar/[redacted]'), 'the guide quotes the redacted path');
-  assert.ok(read('src/http.ts').includes('[redacted]'), 'and the code writes it');
+  // The rule moved to shared/redact.js (the report of an error uses it too); src/http.ts logPath() delegates to it.
+  assert.ok(`${read('src/http.ts')}${read('shared/redact.js')}`.includes('[redacted]'), 'and the code writes it');
 });
 
 test('the guide says what Caddy logs and what it does not, and the Caddyfile agrees with every word of it', () => {

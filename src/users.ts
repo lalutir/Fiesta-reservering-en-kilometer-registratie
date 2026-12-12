@@ -8,6 +8,7 @@ import {
   verifyDummy,
   verifyPassword,
 } from './auth.ts';
+import { errorReportsOn } from './config.ts';
 import { countRows, isUniqueViolation, many, one, run, tx, type Role, type UserRow } from './db.ts';
 import { HttpError, idParam, me, noContent, ok, type Ctx, type Reply, type Router } from './http.ts';
 import { announceSettled, settleClaims } from './claims.ts';
@@ -125,6 +126,8 @@ function sessionInfo(ctx: Ctx, user: UserRow): Record<string, unknown> {
     serverTime: ctx.clock.now().toISOString(),
     // Whether the feedback form can send (GITHUB_TOKEN and GITHUB_REPO are set): the app hides the form's entry points otherwise.
     feedback: ctx.config.github !== undefined,
+    // Whether the app may offer a bug report of an error and keep the trail of steps it is made of (ERROR_REPORTS, and a link with GitHub).
+    errorReports: errorReportsOn(ctx.config),
   };
 }
 

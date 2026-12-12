@@ -7,7 +7,7 @@
 // It also shows the reminder notifications the server pushes (see the end of this file).
 // Keep PRECACHE equal to the files in public/ (test/pwa.test.ts checks this).
 
-const CACHE = 'car-static-v13';
+const CACHE = 'car-static-v14';
 
 const PRECACHE = [
   '/',
@@ -27,6 +27,10 @@ const PRECACHE = [
   '/drafts.js',
   '/nav.js',
   '/seriesform.js',
+  '/trace.js',
+  '/tracelabels.js',
+  '/errorreport.js',
+  '/errorsheet.js',
   '/manifest.webmanifest',
   '/views/login.js',
   '/views/agenda.js',
@@ -50,6 +54,7 @@ const PRECACHE = [
   '/icons/apple-touch-icon.png',
   '/shared/time.js',
   '/shared/format.js',
+  '/shared/redact.js',
 ];
 
 self.addEventListener('install', (event) => {

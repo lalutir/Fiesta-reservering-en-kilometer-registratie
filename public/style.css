@@ -2305,11 +2305,14 @@ a.claim-on {
 .feedback-result {
   scroll-margin-top: calc(3.25rem + env(safe-area-inset-top) + var(--s-3));
 }
-/* The counter under a hint: a line of its own (it no longer wraps in the middle of the sentence), digits of equal width. */
+/* The counter under a hint: a line of its own (it no longer wraps in the middle of the sentence), digits of equal width. Also
+   the note of the bug report sheet. */
+.sheet .counter,
 .feedback-view .counter {
   display: block;
   font-variant-numeric: tabular-nums;
 }
+.sheet .counter.over,
 .feedback-view .counter.over {
   color: var(--danger);
   font-weight: 600;
@@ -2328,4 +2331,87 @@ a.claim-on {
 .check-facts {
   margin: var(--s-2) 0 0;
   padding-left: var(--s-5);
+}
+
+/* The bug report of an error (public/errorsheet.js): the steps that led to it, each of which can be left out, the technical
+   details and the context, all as they are sent. Only a step has more than one column (number, time, button: it fits at 320 px,
+   where the time wraps before the button does). */
+.error-what {
+  font-weight: 600;
+}
+/* A failed send says so in the footer, over the buttons, so it is in sight wherever the long body was scrolled to. */
+.sheet-foot .form-error {
+  flex: 1 0 100%;
+  margin: 0;
+  text-align: left;
+}
+/* A list item that is a grid has no marker of its own, so the number is a counter drawn in the first column. One step is
+   one row: number, how long before, and the button; its text under that, and the word "Weggelaten" under the text. */
+.error-steps {
+  list-style: none;
+  counter-reset: step;
+  margin: var(--s-2) 0;
+  padding: 0;
+}
+.error-step {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr) auto;
+  grid-template-areas:
+    'num time toggle'
+    '. text text'
+    '. flag flag';
+  align-items: center;
+  column-gap: var(--s-2);
+  padding: var(--s-1) 0;
+  border-bottom: 1px solid var(--border);
+}
+.error-step::before {
+  content: counter(step) '.';
+  grid-area: num;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.error-step .step-time {
+  grid-area: time;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.error-step .btn {
+  grid-area: toggle;
+}
+.error-step .step-text {
+  grid-area: text;
+  overflow-wrap: anywhere;
+}
+.error-step .step-flag {
+  grid-area: flag;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+/* A step that is left out says so in words and is struck through: never colour alone. */
+.error-step.omitted .step-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+dl.error-details {
+  margin: var(--s-2) 0;
+}
+.error-details dt {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  margin-top: var(--s-2);
+}
+.error-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.error-details ul {
+  margin: 0;
+  padding-left: var(--s-4);
+}
+.error-report-card h4 {
+  margin: var(--s-4) 0 var(--s-1);
 }

@@ -302,13 +302,15 @@ test('.env.example is complete, free of secrets, and accepted by the config load
   const active: Record<string, string> = {};
   for (const m of raw.matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)) active[m[1] as string] = (m[2] as string).trim();
 
-  for (const name of ['DOMAIN', 'HOUSEHOLD_TZ', 'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BACKUP_KEEP_DAYS', 'STATS_RETENTION_MONTHS', 'GITHUB_TOKEN', 'GITHUB_REPO']) {
+  for (const name of ['DOMAIN', 'HOUSEHOLD_TZ', 'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BACKUP_KEEP_DAYS', 'STATS_RETENTION_MONTHS', 'GITHUB_TOKEN', 'GITHUB_REPO', 'ERROR_REPORTS']) {
     assert.ok(name in active, `${name} is in .env.example`);
   }
   assert.equal(active['STATS_RETENTION_MONTHS'], '24', 'the example shows the default for how long monthly totals are kept');
   // The feedback form is off until the owner fills in both: the committed example holds neither a token nor a repository.
   assert.equal(active['GITHUB_TOKEN'], '');
   assert.equal(active['GITHUB_REPO'], '');
+  // The bug report of an error is on by default: it still needs the link above, so nothing is sent from the example as it stands.
+  assert.equal(active['ERROR_REPORTS'], 'on');
   for (const [name, value] of Object.entries(active)) {
     if (/PASSWORD|SECRET|TOKEN|KEY/.test(name)) assert.equal(value, '', `${name} must be empty in the committed example`);
   }

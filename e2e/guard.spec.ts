@@ -7,7 +7,7 @@
 // These tests use Playwright's plain `test`, not the guarded one from ./fixtures.ts, because they
 // are SUPPOSED to produce problems; they assert on what the guard collected instead.
 import { expect, test, type Page } from '@playwright/test';
-import { NAV_NAME, expectNoHorizontalScroll, expectNoProblems, expectTabsFit, forgiveClaimOffers, isLoggedOutProbe, watch, type Problems } from './fixtures.ts';
+import { NAV_NAME, expectNoHorizontalScroll, expectNoProblems, expectTabsFit, forgiveClaimOffers, forgiveExpectedServerErrors, isLoggedOutProbe, watch, type Problems } from './fixtures.ts';
 
 const ORIGIN = 'http://guard.test';
 
@@ -50,7 +50,8 @@ const callApi = (page: Page, path: string, method = 'GET'): Promise<unknown> =>
 /** Give the browser's late events (console lines arrive after the response) time to reach the guard. */
 const settle = (page: Page): Promise<unknown> => page.evaluate('new Promise((resolve) => setTimeout(resolve, 200))');
 
-const emptyLists = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [] };
+// What a page that did nothing wrong has collected: the four lists of problems, no bug report sent and no report sheet seen.
+const emptyLists = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [], reportRequests: [], reportSheetSeen: false };
 
 // ------------------------------------------------------------------------ nothing wrong
 
@@ -241,6 +242,92 @@ test('guard: a 500 from POST /api/reservations is never the designed 409', async
   await expect.poll(() => problems.consoleErrors.length).toBe(1);
   problems.claimOffers = 1;
   expect(() => expectNoProblems(problems)).toThrow();
+});
+
+// ------------------------------------------- the designed 500 of the bug report spec, and the report itself (default off)
+
+const BROKEN = (path: string, method = 'GET') => `${method} ${ORIGIN}${path} -> 500`;
+const BROKEN_LINE = (path: string) => `Failed to load resource: the server responded with a status of 500 (Internal Server Error) [${ORIGIN}${path}]`;
+
+test('guard: a 500 is a problem unless the spec names it, and then exactly one response and one console line of that method and path are forgiven', () => {
+  const met = { ...noProblems, badResponses: [BROKEN('/api/tickets')], consoleErrors: [BROKEN_LINE('/api/tickets')] };
+  expect(() => expectNoProblems(met), 'by default nothing is allowed').toThrow();
+  expect(() => expectNoProblems({ ...met, serverErrors: [] }), 'an empty list is the same as unset').toThrow();
+  expect(() => expectNoProblems({ ...met, serverErrors: [{ method: 'GET', path: '/api/tickets' }] })).not.toThrow();
+  const twice = { ...noProblems, badResponses: [BROKEN('/api/tickets'), BROKEN('/api/tickets')], consoleErrors: [BROKEN_LINE('/api/tickets'), BROKEN_LINE('/api/tickets')], serverErrors: [{ method: 'GET', path: '/api/tickets' }] };
+  expect(() => expectNoProblems(twice), 'a second 500 fails').toThrow();
+  const left = forgiveExpectedServerErrors(twice);
+  expect(left.badResponses).toEqual([BROKEN('/api/tickets')]);
+  expect(left.consoleErrors).toEqual([BROKEN_LINE('/api/tickets')]);
+  const two = { ...twice, serverErrors: [{ method: 'GET', path: '/api/tickets' }, { method: 'GET', path: '/api/tickets' }] };
+  expect(() => expectNoProblems(two), 'one entry per 500: two entries forgive two').not.toThrow();
+  expect(forgiveExpectedServerErrors({ ...noProblems, serverErrors: [{ method: 'GET', path: '/api/x' }] }), 'an allowance with nothing to forgive changes nothing').toEqual({ ...noProblems, serverErrors: [{ method: 'GET', path: '/api/x' }] });
+});
+
+test('guard: the 500 allowance covers its own method, path and status only', () => {
+  const allowed = [{ method: 'GET', path: '/api/tickets' }];
+  const lonely = (over: Partial<Problems>): Problems => ({ ...noProblems, serverErrors: allowed, ...over });
+  const stays: Array<[string, Partial<Problems>]> = [
+    ['another path', { badResponses: [BROKEN('/api/fuel')] }],
+    ['a longer path', { badResponses: [BROKEN('/api/tickets/7')] }],
+    ['another method', { badResponses: [BROKEN('/api/tickets', 'POST')] }],
+    ['another status', { badResponses: [`GET ${ORIGIN}/api/tickets -> 502`] }],
+    ['a 404', { badResponses: [`GET ${ORIGIN}/api/tickets -> 404`] }],
+    ['a console line of another path', { consoleErrors: [BROKEN_LINE('/api/fuel')] }],
+    ['a console line of another status', { consoleErrors: [`Failed to load resource: the server responded with a status of 502 (Bad Gateway) [${ORIGIN}/api/tickets]`] }],
+    ['a console error of the page itself', { consoleErrors: ['TypeError: x is not a function [http://guard.test/app.js]'] }],
+    ['a page error', { pageErrors: ['boom'] }],
+    ['a failed request', { failedRequests: [`GET ${ORIGIN}/api/tickets (net::ERR_FAILED)`] }],
+  ];
+  const count = (p: Problems): number => p.badResponses.length + p.consoleErrors.length + p.pageErrors.length + p.failedRequests.length;
+  for (const [what, over] of stays) {
+    expect(count(forgiveExpectedServerErrors(lonely(over))), `${what} is not forgiven`).toBe(count(lonely(over)));
+    expect(() => expectNoProblems(lonely(over)), `${what} still fails the test`).toThrow();
+  }
+});
+
+test('guard: a real routed 500 is collected as the lines the allowance expects, and a second one is not covered', async ({ page }) => {
+  const problems = await openFakeApp(page, () => ({ status: 500 }));
+  expect(await callApi(page, '/api/tickets')).toBe(500);
+  await expect.poll(() => problems.consoleErrors.length, 'Chromium writes a line about it').toBe(1);
+  expect(problems.badResponses).toEqual([BROKEN('/api/tickets')]);
+  expect(() => expectNoProblems(problems), 'without the allowance it fails').toThrow();
+  problems.serverErrors = [{ method: 'GET', path: '/api/tickets' }];
+  expect(() => expectNoProblems(problems), 'with it the one designed 500 passes').not.toThrow();
+  expect(await callApi(page, '/api/tickets')).toBe(500);
+  await expect.poll(() => problems.badResponses.length).toBe(2);
+  await expect.poll(() => problems.consoleErrors.length).toBe(2);
+  expect(() => expectNoProblems(problems), 'the second one is a problem').toThrow();
+});
+
+test('guard: a bug report that a journey sends without asking is a problem, and the allowance is a count', async ({ page }) => {
+  const problems = await openFakeApp(page);
+  expect(problems.reportRequests).toEqual([]);
+  expect(() => expectNoProblems(problems)).not.toThrow();
+  expect(await callApi(page, '/api/feedback/error', 'POST')).toBe(200);
+  await expect.poll(() => problems.reportRequests?.length).toBe(1);
+  expect(() => expectNoProblems(problems), 'a report nobody asked for').toThrow(/bug reports sent by a journey that did not ask for one/);
+  problems.reports = 1;
+  expect(() => expectNoProblems(problems), 'one report that the spec asked for').not.toThrow();
+  expect(await callApi(page, '/api/feedback/error', 'POST')).toBe(200);
+  await expect.poll(() => problems.reportRequests?.length).toBe(2);
+  expect(() => expectNoProblems(problems), 'a second one is too many').toThrow(/bug reports sent/);
+  const other = await callApi(page, '/api/feedback', 'POST');
+  expect(other, 'the feedback form is another route').toBe(200);
+  expect(problems.reportRequests?.length, 'and is not a bug report').toBe(2);
+});
+
+test('guard: the report sheet is noticed whenever it was on the page, and a spec that sends a report may show it', async ({ page }) => {
+  const problems = await openFakeApp(page);
+  await page.evaluate("document.body.appendChild(Object.assign(document.createElement('dialog'), { id: 'other' }))");
+  await page.evaluate('new Promise((resolve) => setTimeout(resolve, 100))');
+  expect(await page.evaluate('window.__reportSheetSeen === true'), 'a dialog that is not the report sheet is not noticed').toBe(false);
+  await page.evaluate("(() => { const d = document.createElement('dialog'); d.setAttribute('data-trace', 'off'); document.body.appendChild(d); setTimeout(() => d.remove(), 20); })()");
+  await expect.poll(() => page.evaluate('window.__reportSheetSeen === true'), 'it stays noticed after the sheet is gone').toBe(true);
+  problems.reportSheetSeen = true;
+  expect(() => expectNoProblems(problems), 'a sheet nobody asked for').toThrow(/bug report sheet appeared/);
+  problems.reports = 1;
+  expect(() => expectNoProblems(problems)).not.toThrow();
 });
 
 // ---------------------------------------------------------------- sideways scrolling

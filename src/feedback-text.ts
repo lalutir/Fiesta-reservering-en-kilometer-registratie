@@ -27,6 +27,11 @@ export const FEEDBACK_TYPES: readonly FeedbackType[] = ['bug', 'idea'];
 /** The labels an issue gets: the kind of feedback, and via-app (which must exist in the repository, see docs/DEPLOYMENT.md). */
 export const VIA_APP_LABEL = 'via-app';
 export const LABELS: Record<FeedbackType, string[]> = { bug: ['bug', VIA_APP_LABEL], idea: ['enhancement', VIA_APP_LABEL] };
+/** The extra label of an issue that the app made from an error without anybody typing it (src/error-report.ts); it must exist in the repository too. */
+export const AUTO_REPORT_LABEL = 'auto-report';
+/** The first line of the body of every report issue: 16 hex characters, written by the server only (src/error-report-text.ts). */
+export const FINGERPRINT_LINE_RE = /^<!-- error-fingerprint: ([0-9a-f]{16}) -->(?:\r?\n|$)/;
+export const FINGERPRINT_RE = /^[0-9a-f]{16}$/;
 const TYPE_NAME: Record<FeedbackType, string> = { bug: 'Bug', idea: 'Idea' };
 
 /**
@@ -38,8 +43,8 @@ const TYPE_NAME: Record<FeedbackType, string> = { bug: 'Bug', idea: 'Idea' };
  * One consequence, accepted: the zero-width joiner is a format character, so a joined emoji (a family, a profession)
  * falls apart into its parts and a flag of a region (tag characters) into its black flag. Safety first.
  */
-const REMOVED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u{115F}\u{1160}\u{3164}\u{FFA0}]/gu;
-const LINE_BREAKS = /\r\n?|[\u{85}\u{2028}\u{2029}]/gu;
+export const REMOVED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u{115F}\u{1160}\u{3164}\u{FFA0}]/gu;
+export const LINE_BREAKS = /\r\n?|[\u{85}\u{2028}\u{2029}]/gu;
 
 /** Length in Unicode code points, the way a person counts characters (an emoji is one, not two UTF-16 units). */
 export function codePointLength(text: string): number {
@@ -130,7 +135,7 @@ export function fenceFor(text: string): string {
 }
 
 /** A text inside its own code fence, on its own lines. Inside a code block GitHub shows text exactly as it is: no mention, link, image or HTML. */
-function fenced(text: string): string {
+export function fenced(text: string): string {
   const fence = fenceFor(text);
   return `${fence}\n${text}\n${fence}`;
 }

@@ -3,6 +3,7 @@ import { field, h } from '../dom.js';
 import { S, errorText } from '../strings.js';
 import { themeCard } from '../theme.js';
 import { button as uiButton } from '../ui.js';
+import { reportModeCard } from '../errorreport.js';
 import { calendarCard, tokensCard } from './integrations.js';
 
 export const live = false;
@@ -261,6 +262,8 @@ export async function render(app) {
     reminders,
     // Shown wherever the server has notifications on, also on a phone that cannot get them (it says why in the card above).
     reminders ? notificationsCard() : null,
+    // Only where the server has bug reports of errors on: what the app does with an error, on this device.
+    reportModeCard(app),
     calendar,
     tokens,
     form,

@@ -32,9 +32,13 @@ const pathIs = (path: string) => (url: URL): boolean => url.pathname === path;
 const goTo = (page: Page, hash: string) => page.evaluate(`window.location.hash = ${JSON.stringify(hash)}`);
 
 /** Collect what must stay empty whatever the server does: uncaught errors, and requests to any other site. */
-function watchPage(page: Page, baseURL: string | undefined): { errors: string[]; elsewhere: string[] } {
-  const seen = { errors: [] as string[], elsewhere: [] as string[] };
+function watchPage(page: Page, baseURL: string | undefined): { errors: string[]; elsewhere: string[]; reports: string[] } {
+  const seen = { errors: [] as string[], elsewhere: [] as string[], reports: [] as string[] };
   page.on('pageerror', (e) => seen.errors.push(e.message));
+  // A bug report is for a probable bug of the app, and these answers (no request id of the server's own) are not that.
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/feedback/error') seen.reports.push(r.url());
+  });
   page.on('request', (r) => {
     if (!r.url().startsWith(baseURL ?? '') && !r.url().startsWith('data:')) seen.elsewhere.push(r.url());
   });
@@ -64,6 +68,11 @@ test('a screen whose list cannot be fetched says what went wrong, keeps the bar 
       await page.waitForLoadState('networkidle');
     });
   }
+  // The offer of a bug report would come 1.5 seconds after a failure and would put a sheet over the screen: none of these 500s,
+  // which carry no request id of the server's own (a proxy or a test fake), is offered or sent.
+  await page.waitForTimeout(2500);
+  await expect(page.getByRole('dialog', { name: 'Er ging iets mis' }), 'no bug report sheet').toHaveCount(0);
+  expect(seen.reports, 'no bug report was sent').toEqual([]);
   expect(seen.errors, 'uncaught errors in the page').toEqual([]);
   expect(seen.elsewhere, 'requests to any other site').toEqual([]);
 });

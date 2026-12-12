@@ -13,6 +13,7 @@
 import { h } from './dom.js';
 import { icon } from './icons.js';
 import { S } from './strings.js';
+import { traceSheet } from './trace.js';
 
 /** @typedef {'primary' | 'secondary' | 'danger' | 'ghost'} ButtonVariant */
 
@@ -120,11 +121,13 @@ export function overlayOpen() {
  * @param {'sheet' | 'drawer'} [o.kind]
  * @param {() => void} [o.onClose]
  * @param {() => HTMLElement | null} [o.focus] what takes focus when it opens (default: the browser's choice)
+ * @param {boolean} [o.untraced] keep it out of the trail of steps (the report of an error is not one of the steps that led to it)
  */
 export function sheet(o) {
   const titleId = `sheet-title-${++sheetSeq}`;
   let finished = false;
-  const dialog = h('dialog', { class: o.kind === 'drawer' ? 'sheet drawer' : 'sheet', 'aria-labelledby': titleId }, [
+  let opened = false;
+  const dialog = h('dialog', { class: o.kind === 'drawer' ? 'sheet drawer' : 'sheet', 'aria-labelledby': titleId, 'data-trace': o.untraced ? 'off' : undefined }, [
     h('header', { class: 'sheet-head' }, [h('h2', { id: titleId, class: 'sheet-title', text: o.title }), iconButton({ label: S.ui.close, icon: 'close', onclick: () => close() })]),
     h('div', { class: 'sheet-body' }, o.body),
     o.footer ? h('footer', { class: 'sheet-foot' }, o.footer) : null,
@@ -134,6 +137,7 @@ export function sheet(o) {
     if (finished) return;
     finished = true;
     dialog.remove();
+    if (opened && !o.untraced) traceSheet('close', o.title);
     o.onClose?.();
   }
   function close() {
@@ -153,6 +157,8 @@ export function sheet(o) {
     open() {
       document.body.appendChild(dialog);
       dialog.showModal();
+      opened = true;
+      if (!o.untraced) traceSheet('open', o.title);
       o.focus?.()?.focus();
     },
   };
@@ -255,9 +261,13 @@ export function emptyState(o) {
  * The request failed: say so in words and offer to try again.
  * @param {string} text
  * @param {() => void} onRetry
+ * @param {{ label: string, onclick: () => void }} [extra] a second button next to the retry (Meld dit probleem)
  */
-export function errorState(text, onRetry) {
-  return h('div', { class: 'card error-card', role: 'alert' }, [h('p', { text }), button({ label: S.retry, onclick: () => onRetry() })]);
+export function errorState(text, onRetry, extra) {
+  const retry = button({ label: S.retry, onclick: () => onRetry() });
+  // Trying again stays the main action; reporting is the quieter second one, with a gap between them (two bare buttons touch).
+  const report = extra ? button({ label: extra.label, variant: 'ghost', onclick: () => extra.onclick() }) : null;
+  return h('div', { class: 'card error-card', role: 'alert' }, [h('p', { text }), report ? h('div', { class: 'actions' }, [retry, report]) : retry]);
 }
 
 /**

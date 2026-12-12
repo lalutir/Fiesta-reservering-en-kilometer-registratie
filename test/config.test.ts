@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import util from 'node:util';
-import { findProjectRoot, isAllowedGithubBase, loadConfig, makeGithubConfig } from '../src/config.ts';
+import { errorReportsOn, findProjectRoot, isAllowedGithubBase, loadConfig, makeGithubConfig } from '../src/config.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -300,4 +300,32 @@ test('the token cannot be shown by serialising, spreading, listing or printing t
   const made = makeGithubConfig({ owner: 'a', repo: 'b', token: GH_TOKEN, apiBase: 'http://127.0.0.1:1/' });
   assert.equal(made.apiBase, 'http://127.0.0.1:1');
   assert.ok(!JSON.stringify(made).includes(GH_TOKEN));
+});
+
+// ------------------------------------------------------------------ ERROR_REPORTS (the bug report of an error)
+
+test('ERROR_REPORTS is a kill switch: on by default, off with off, false, 0 or no, and anything else is a start-up error that never echoes the value', () => {
+  assert.equal(loadConfig({}).errorReports, true, 'on by default');
+  assert.equal(loadConfig({ ERROR_REPORTS: '' }).errorReports, true, 'empty is not set');
+  for (const on of ['on', 'ON', 'true', '1', 'yes', ' on ']) assert.equal(loadConfig({ ERROR_REPORTS: on }).errorReports, true, on);
+  for (const off of ['off', 'OFF', 'false', '0', 'no']) assert.equal(loadConfig({ ERROR_REPORTS: off }).errorReports, false, off);
+  for (const bad of ['maybe', 'enabled', 'secret-looking-value']) {
+    assert.throws(() => loadConfig({ ERROR_REPORTS: bad }), (err: Error) => /ERROR_REPORTS must be true or false/.test(err.message) && !err.message.includes(bad));
+  }
+});
+
+test('a report is offered only when the switch is on AND there is a link with GitHub: one helper combines them, and a test that overrides only github needs no second override', () => {
+  assert.equal(errorReportsOn(loadConfig({})), false, 'no GitHub');
+  assert.equal(errorReportsOn(loadConfig(GH)), true, 'GitHub and the default switch');
+  assert.equal(errorReportsOn(loadConfig({ ...GH, ERROR_REPORTS: 'off' })), false, 'the switch off');
+  assert.equal(errorReportsOn(loadConfig({ ERROR_REPORTS: 'on' })), false, 'on without GitHub is still off');
+  assert.equal(loadConfig({ ...GH, ERROR_REPORTS: 'off' }).github?.repo, 'car-app', 'the link for feedback stays');
+  assert.equal(errorReportsOn(loadConfig({}, { github: makeGithubConfig({ owner: 'acme', repo: 'car-app', token: GH_TOKEN }) })), true, 'a link set after loading, as the tests do');
+});
+
+test('.env.example shows ERROR_REPORTS on, and says what it needs', () => {
+  const example = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+  assert.match(example, /^ERROR_REPORTS=on$/m);
+  assert.match(example, /auto-report/, 'it names the label that has to exist');
+  assert.equal(loadConfig({ ERROR_REPORTS: 'on' }).errorReports, true);
 });

@@ -5,8 +5,8 @@ import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import util from 'node:util';
 import { loadConfig, makeGithubConfig, isAllowedGithubBase } from '../src/config.ts';
-import { GITHUB_API_VERSION, GITHUB_TIMEOUT_MS, GithubFailure, checkRepo, createIssue, parseTokenExpiry } from '../src/github.ts';
-import { FAKE_GITHUB_TOKEN as FAKE_TOKEN, fakeGithub, stubFetch } from './helpers.ts';
+import { GITHUB_API_VERSION, GITHUB_TIMEOUT_MS, GithubFailure, checkRepo, commentOnIssue, createIssue, getIssue, listIssues, parseTokenExpiry } from '../src/github.ts';
+import { FAKE_GITHUB_TOKEN as FAKE_TOKEN, fakeGithub, modelFetch, stubFetch } from './helpers.ts';
 
 const cfg = fakeGithub();
 const issue = { title: 'Anna - De knop', body: 'body', labels: ['bug', 'via-app'] };
@@ -306,5 +306,145 @@ test('both calls give up after 10 seconds, and a call that is still waiting when
     assert.equal(GITHUB_TIMEOUT_MS, 10_000, 'ten seconds: long enough for GitHub, short enough for a person who waits');
   } finally {
     timeout.mock.restore();
+  }
+});
+
+// ------------------------------------------------------------------ the calls of the error report: list, read, comment
+
+const MARKER = (hex: string): string => `<!-- error-fingerprint: ${hex} -->\n## What happened\n`;
+
+test('listIssues: one GET for the open and closed issues labelled auto-report, newest 100, with the documented headers', async () => {
+  const stub = stubFetch(() => json([], 200));
+  assert.deepEqual(await listIssues(stub.fetch, cfg), []);
+  const call = stub.calls[0]!;
+  assert.equal(stub.calls.length, 1);
+  assert.equal(call.url, 'https://api.github.com/repos/acme/car-app/issues?state=all&labels=auto-report&per_page=100');
+  assert.equal(call.method, 'GET');
+  assert.equal(call.body, undefined, 'a read has no body');
+  assert.equal(call.headers['authorization'], `Bearer ${FAKE_TOKEN}`);
+  assert.equal(call.headers['x-github-api-version'], GITHUB_API_VERSION);
+  assert.equal(call.redirect, 'manual');
+  assert.equal(call.hasSignal, true);
+});
+
+test('listIssues keeps only number, state and the fingerprint on the FIRST line of a body: nothing else of an issue is read', async () => {
+  const data = [
+    { number: 9, state: 'open', title: 'Anna - x @mention #1', body: `${MARKER('0123456789abcdef')}typed by somebody`, user: { login: 'someone' }, labels: [{ name: 'bug' }] },
+    { number: 8, state: 'closed', body: `<!-- error-fingerprint: fedcba9876543210 -->\r\nmore` },
+    { number: 7, state: 'open', body: 'intro\n<!-- error-fingerprint: aaaaaaaaaaaaaaaa -->' },
+    { number: 6, state: 'open', body: ' <!-- error-fingerprint: bbbbbbbbbbbbbbbb -->' },
+    { number: 5, state: 'open', body: '<!-- error-fingerprint: CCCCCCCCCCCCCCCC -->' },
+    { number: 4, state: 'open', body: '<!-- error-fingerprint: abc -->' },
+    { number: 3, state: 'open', body: `${MARKER('dddddddddddddddd')}`, pull_request: { url: 'x' } },
+    { number: 2, state: 'merged', body: MARKER('eeeeeeeeeeeeeeee') },
+    { number: 0, state: 'open', body: MARKER('1111111111111111') },
+    { number: 1.5, state: 'open', body: MARKER('2222222222222222') },
+    { number: 10, state: 'open' },
+    null,
+    'text',
+    5,
+  ];
+  const stub = stubFetch(() => json(data, 200));
+  assert.deepEqual(await listIssues(stub.fetch, cfg), [
+    { number: 9, state: 'open', marker: '0123456789abcdef' },
+    { number: 8, state: 'closed', marker: 'fedcba9876543210' },
+  ]);
+});
+
+test('listIssues with a fake that behaves like GitHub: labels, state, order and the cap of 100', async () => {
+  const { fetch: fetchFn, fake } = modelFetch();
+  fake.model.seed({ title: 'a', body: MARKER('1111111111111111'), labels: ['auto-report', 'bug'] });
+  fake.model.seed({ title: 'b', body: MARKER('2222222222222222'), labels: ['auto-report'], state: 'closed' });
+  fake.model.seed({ title: 'c', body: MARKER('3333333333333333'), labels: ['bug'] });
+  fake.model.seed({ title: 'pr', body: MARKER('4444444444444444'), labels: ['auto-report'], pullRequest: true });
+  assert.deepEqual(await listIssues(fetchFn, cfg), [
+    { number: 2, state: 'closed', marker: '2222222222222222' },
+    { number: 1, state: 'open', marker: '1111111111111111' },
+  ]);
+  for (let i = 0; i < 120; i++) fake.model.seed({ body: MARKER(i.toString(16).padStart(16, '0')), labels: ['auto-report'] });
+  assert.equal((await listIssues(fetchFn, cfg)).length, 100);
+});
+
+test('listIssues, getIssue and commentOnIssue: every failure has a kind and a status, the body is given back, and nothing of GitHub or the token is in the error', async () => {
+  const calls: Array<[string, (f: typeof fetch) => Promise<unknown>]> = [
+    ['list', (f) => listIssues(f, cfg)],
+    ['get', (f) => getIssue(f, cfg, 5)],
+    ['comment', (f) => commentOnIssue(f, cfg, 5, 'text')],
+  ];
+  const cases: Array<[number, Record<string, string>, string]> = [
+    [401, {}, 'denied'],
+    [403, {}, 'denied'],
+    [403, { 'x-ratelimit-remaining': '0' }, 'busy'],
+    [429, { 'retry-after': '30' }, 'busy'],
+    [404, {}, 'repo'],
+    [410, {}, 'repo'],
+    [301, { location: 'https://evil.example/' }, 'repo'],
+    [422, {}, 'rejected'],
+    [500, {}, 'unavailable'],
+    [503, {}, 'unavailable'],
+  ];
+  for (const [name, run] of calls) {
+    for (const [status, headers, kind] of cases) {
+      const { response, cancelled } = trackedBody(status, headers);
+      const failure = await failureOf(() => run(stubFetch(() => response).fetch));
+      assert.equal(failure.kind, kind, `${name} ${status}`);
+      assert.equal(failure.status, status);
+      assert.ok(cancelled(), `${name} ${status}: the unused body is cancelled`);
+      assert.ok(!util.inspect(failure).includes(FAKE_TOKEN) && !JSON.stringify(failure).includes('GitHub says'));
+    }
+    const network = await failureOf(() => run((async () => { throw new Error(`boom ${FAKE_TOKEN}`); }) as typeof fetch));
+    assert.equal(network.kind, 'unavailable', `${name}: a thrown error`);
+    assert.equal(network.status, 0);
+    assert.ok(!util.inspect(network).includes(FAKE_TOKEN), `${name}: the message of a thrown error is not kept`);
+  }
+});
+
+test('listIssues: an answer that is not a list is no answer', async () => {
+  for (const make of [() => new Response('<html>', { status: 200 }), () => json({ message: 'x' }, 200), () => json(null, 200)]) {
+    const failure = await failureOf(() => listIssues(stubFetch(make).fetch, cfg));
+    assert.equal(failure.kind, 'unavailable');
+    assert.equal(failure.status, 200);
+  }
+});
+
+test('getIssue: one GET on that issue and only its state is used; a state that is neither open nor closed is no answer', async () => {
+  const stub = stubFetch(() => json({ number: 5, state: 'closed', title: 'Anna - x', body: 'text' }, 200));
+  assert.deepEqual(await getIssue(stub.fetch, cfg, 5), { state: 'closed' });
+  assert.equal(stub.calls[0]?.url, 'https://api.github.com/repos/acme/car-app/issues/5');
+  assert.equal(stub.calls[0]?.method, 'GET');
+  for (const data of [{ state: 'merged' }, {}, null, [], 'open']) {
+    assert.equal((await failureOf(() => getIssue(stubFetch(() => json(data, 200)).fetch, cfg, 5))).kind, 'unavailable', JSON.stringify(data));
+  }
+  assert.equal((await failureOf(() => getIssue(stubFetch(() => new Response('<html>', { status: 200 })).fetch, cfg, 5))).kind, 'unavailable');
+});
+
+test('getIssue and commentOnIssue refuse a number that is not a positive whole number, before any call, so nothing odd ends up in the address', async () => {
+  for (const bad of [0, -1, 1.5, NaN, Infinity, 2 ** 60]) {
+    for (const run of [(f: typeof fetch) => getIssue(f, cfg, bad), (f: typeof fetch) => commentOnIssue(f, cfg, bad, 'x')]) {
+      const stub = stubFetch(() => json({}, 200));
+      assert.equal((await failureOf(() => run(stub.fetch))).kind, 'rejected', String(bad));
+      assert.equal(stub.calls.length, 0);
+    }
+  }
+});
+
+test('commentOnIssue: one POST with the body as JSON, to that issue, and nothing is read back', async () => {
+  const stub = stubFetch(() => json({ id: 7, html_url: 'https://evil.invalid/c' }));
+  assert.equal(await commentOnIssue(stub.fetch, cfg, 12, 'Seen again\n```\nx\n```'), undefined);
+  const call = stub.calls[0]!;
+  assert.equal(call.url, 'https://api.github.com/repos/acme/car-app/issues/12/comments');
+  assert.equal(call.method, 'POST');
+  assert.equal(call.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse((call.body as Buffer).toString('utf8')), { body: 'Seen again\n```\nx\n```' });
+  assert.equal(call.redirect, 'manual');
+  assert.equal(call.hasSignal, true);
+});
+
+test('the three new calls refuse to send the token to a base that is not allowed, without calling fetch', async () => {
+  const evil = { ...cfg, apiBase: 'https://evil.example' } as typeof cfg;
+  for (const run of [(f: typeof fetch) => listIssues(f, evil), (f: typeof fetch) => getIssue(f, evil, 1), (f: typeof fetch) => commentOnIssue(f, evil, 1, 'x')]) {
+    const stub = stubFetch(() => json([], 200));
+    await assert.rejects(() => run(stub.fetch));
+    assert.equal(stub.calls.length, 0);
   }
 });

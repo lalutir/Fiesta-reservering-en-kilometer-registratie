@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Clock, Config } from './config.ts';
 import type { Db, Role } from './db.ts';
 import type { LoginLimiter } from './auth.ts';
+import { redactPath } from '../shared/redact.js';
 
 export type Logger = (event: Record<string, unknown>) => void;
 
@@ -113,6 +114,12 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export class Router {
   readonly routes: RouteInfo[] = [];
   private entries: Route[] = [];
+  /**
+   * Which route a request is being handled by and for whom, written by dispatch() right before the handler runs and read
+   * by the error mapper (originOf). Keyed by the request itself, so it needs no try/catch around a handler and nothing is
+   * keyed by whatever was thrown. A WeakMap: it goes with the request.
+   */
+  private origins = new WeakMap<IncomingMessage, { pattern: string; userId: number | null }>();
   private authenticate: (req: IncomingMessage) => Principal | null;
   private authenticateToken: ((req: IncomingMessage, ip: string) => Principal) | undefined;
   private trustProxy: boolean;
@@ -165,6 +172,16 @@ export class Router {
     return undefined;
   }
 
+  /** The route pattern a request to this path would be handled by ("/api/usage/:id"), or undefined when there is none. */
+  template(method: string, path: string): string | undefined {
+    return this.match(method, path)?.route.pattern;
+  }
+
+  /** The route and the person a request reached a handler with; undefined for a request that never got that far (a 404, a 401, a static file). */
+  originOf(req: IncomingMessage): { pattern: string; userId: number | null } | undefined {
+    return this.origins.get(req);
+  }
+
   async dispatch(req: IncomingMessage, path: string, query: URLSearchParams): Promise<Reply> {
     const method = req.method ?? 'GET';
     const found = this.match(method, path);
@@ -192,6 +209,7 @@ export class Router {
       user,
       json: () => readJson(req),
     };
+    this.origins.set(req, { pattern: route.pattern, userId: user?.id ?? null });
     const reply = await route.handler(request);
     if (user?.setCookie) {
       const existing = reply.headers?.['Set-Cookie'];
@@ -346,11 +364,8 @@ export function sendReply(res: ServerResponse, reply: Reply): void {
  * ended up in an unexpected place). Cut at 200 characters.
  */
 export function logPath(rawPath: string): string {
-  return rawPath
-    .replace(/\/{2,}/g, '/')
-    .replace(/(\/calendar\/)[^/]*/i, '$1[redacted]')
-    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
-    .slice(0, 200);
+  // The rules themselves live in shared/redact.js, where the bug report and the browser use them too.
+  return redactPath(rawPath).slice(0, 200);
 }
 
 export function errorReply(err: HttpError): Reply {

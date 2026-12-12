@@ -23,6 +23,18 @@ export interface Problems {
    * Unset (the default) allows none. Only forgiveClaimOffers reads it.
    */
   claimOffers?: number;
+  /**
+   * The "the server broke" answers a spec makes on purpose (a page.route() that fulfils a 500 for the bug report): each entry
+   * forgives ONE response line and ONE console line of that method and path, no more. Unset (the default) allows none.
+   * Only forgiveExpectedServerErrors reads it.
+   */
+  serverErrors?: Array<{ method: string; path: string }>;
+  /** What the page sent to POST /api/feedback/error (the bug report). A journey that did not ask for a report sends none. */
+  reportRequests?: string[];
+  /** Did the sheet "Er ging iets mis" appear at any moment? (Filled in when the test ends.) */
+  reportSheetSeen?: boolean;
+  /** How many bug reports a spec sends on purpose (default none); a spec that allows one also allows the sheet that makes it. */
+  reports?: number;
 }
 
 /**
@@ -66,11 +78,57 @@ export function forgiveClaimOffers(problems: Problems): Problems {
   };
 }
 
+/**
+ * The designed server error of a spec that provokes the bug report: a routed 500 on a path it names. The allowance is a count
+ * of exactly two kinds of line per entry, the response "<METHOD> <url> -> 500" and the console line that Chromium writes
+ * about it ("... status of 500 ..." located at that URL); a second 500 on the same path, another status, another method or
+ * another path stays a problem. A pure function: the lists in and the lists that remain out.
+ */
+export function forgiveExpectedServerErrors(problems: Problems): Problems {
+  const expected = problems.serverErrors ?? [];
+  /** Remove, for every entry, the first line that is its own; each entry is used once per list. */
+  const forgive = (entries: string[], own: (entry: string, want: { method: string; path: string }) => boolean): string[] => {
+    const unused = [...expected];
+    return entries.filter((entry) => {
+      const at = unused.findIndex((want) => own(entry, want));
+      if (at < 0) return true;
+      unused.splice(at, 1);
+      return false;
+    });
+  };
+  const samePath = (url: string, path: string): boolean => {
+    try {
+      return new URL(url).pathname === path;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    ...problems,
+    badResponses: forgive(problems.badResponses, (entry, want) => {
+      const hit = /^(\w+) (\S+) -> 500$/.exec(entry);
+      return hit !== null && hit[1] === want.method && samePath(hit[2] as string, want.path);
+    }),
+    consoleErrors: forgive(problems.consoleErrors, (entry, want) => {
+      const hit = /^Failed to load resource: the server responded with a status of 500\b.*\[(\S+)\]$/.exec(entry);
+      return hit !== null && samePath(hit[1] as string, want.path);
+    }),
+  };
+}
+
+/** Notes that the sheet "Er ging iets mis" was on the page (a dialog that is kept out of the trail of steps), whenever that was. */
+const SHEET_WATCH =
+  '(() => { const look = () => { for (const d of document.getElementsByTagName(\'dialog\')) if (d.getAttribute(\'data-trace\') === \'off\') window.__reportSheetSeen = true; }; new MutationObserver(look).observe(document, { childList: true, subtree: true }); })();';
+
 const describeRequest = (r: Request): string => `${r.method()} ${r.url()} (${r.failure()?.errorText ?? 'failed'})`;
 
 /** Record everything that would be a sign of a broken page. Returns the collected lists. */
 export function watch(page: Page): Problems {
-  const problems: Problems = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [] };
+  const problems: Problems = { consoleErrors: [], pageErrors: [], failedRequests: [], badResponses: [], reportRequests: [], reportSheetSeen: false };
+  page.addInitScript(SHEET_WATCH).catch(() => undefined);
+  page.on('request', (req: Request) => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/feedback/error') problems.reportRequests?.push(req.url());
+  });
   // The allowance is used up by the first matching response and by the first matching console line.
   let probeResponses = 0;
   let probeConsoleLines = 0;
@@ -102,11 +160,16 @@ export function watch(page: Page): Problems {
 
 /** Fail (with every list that has entries) unless the page behaved: this is what ends every guarded test. */
 export function expectNoProblems(collected: Problems): void {
-  const problems = collected.claimOffers ? forgiveClaimOffers(collected) : collected;
+  const afterOffers = collected.claimOffers ? forgiveClaimOffers(collected) : collected;
+  const problems = (collected.serverErrors?.length ?? 0) > 0 ? forgiveExpectedServerErrors(afterOffers) : afterOffers;
   expect(problems.pageErrors, 'uncaught errors in the page').toEqual([]);
   expect(problems.consoleErrors, 'console errors').toEqual([]);
   expect(problems.failedRequests, 'failed requests').toEqual([]);
   expect(problems.badResponses, 'responses with status 400 or higher').toEqual([]);
+  // A bug report is offered or sent only by a journey that asked for one: anything else is a false positive of the reporter.
+  const allowed = collected.reports ?? 0;
+  expect((collected.reportRequests ?? []).length, 'bug reports sent by a journey that did not ask for one').toBeLessThanOrEqual(allowed);
+  if (allowed === 0) expect(collected.reportSheetSeen ?? false, 'the bug report sheet appeared in a journey that did not ask for it').toBe(false);
 }
 
 export const test = base.extend<{ guard: Problems }>({
@@ -115,6 +178,8 @@ export const test = base.extend<{ guard: Problems }>({
     async ({ page }, use) => {
       const problems = watch(page);
       await use(problems);
+      // Was the report sheet on the page at some moment? (A page that has been closed or has moved on answers no.)
+      problems.reportSheetSeen = ((await page.evaluate('window.__reportSheetSeen === true').catch(() => false)) as boolean) === true;
       expectNoProblems(problems);
     },
     { auto: true },

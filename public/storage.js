@@ -4,6 +4,9 @@
 //
 // What is kept here is only a convenience of this device: the theme choice and the unsent text of a form
 // (public/drafts.js). Never a password, a session or anything the server is the source of truth for.
+//
+// sessionStorage is the same, for what must not outlive the tab: the trail of the last steps (public/trace.js) survives a
+// reload and is gone when the tab is closed.
 
 /**
  * @param {string} key
@@ -35,6 +38,41 @@ export function storageSet(key, value) {
 export function storageRemove(key) {
   try {
     localStorage.removeItem(key);
+  } catch {
+    // nothing stored, or nothing we may touch: either way it is gone for this page
+  }
+}
+
+/**
+ * @param {string} key
+ * @returns {string | null} null when there is nothing, or when session storage cannot be read
+ */
+export function sessionGet(key) {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @param {string} key
+ * @param {string} value
+ * @returns {boolean} false when it could not be saved
+ */
+export function sessionSet(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} key */
+export function sessionRemove(key) {
+  try {
+    sessionStorage.removeItem(key);
   } catch {
     // nothing stored, or nothing we may touch: either way it is gone for this page
   }
