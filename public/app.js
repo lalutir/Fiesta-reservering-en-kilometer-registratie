@@ -2,6 +2,7 @@
 import { ApiError, get, setUnauthorizedHandler } from './api.js';
 import { h, setContent, toaster } from './dom.js';
 import { clearAllDrafts } from './drafts.js';
+import { configureErrorReporting, installErrorReporting, reportShellError, openReport, stopErrorReporting } from './errorreport.js';
 import { bareLaunch, buildNav, titleOf } from './nav.js';
 import { S, errorText } from './strings.js';
 import { initTheme } from './theme.js';
@@ -134,7 +135,9 @@ async function renderCurrent(opts = {}) {
     if (opts.navigated) landOnView();
   } catch (err) {
     if (token !== renderToken || opts.silent) return;
-    setContent(host, errorState(errorText(/** @type {ApiError} */ (err)), () => void renderCurrent({ retry: true })));
+    // A probable bug (not a failed request the app explains in a sentence) also gets a button that opens the report.
+    const problem = reportShellError(err);
+    setContent(host, errorState(errorText(/** @type {ApiError} */ (err)), () => void renderCurrent({ retry: true }), problem ? { label: S.errorReport.reportProblem, onclick: () => openReport(problem) } : undefined));
   } finally {
     clearTimeout(timer);
   }
@@ -179,6 +182,8 @@ function showLogin(notice) {
   renderToken++;
   // Whatever was typed and not sent belongs to the person who is gone: a shared phone must not show it to the next one.
   clearAllDrafts();
+  // The trail of their steps goes too, and nothing more is recorded or offered until somebody is signed in.
+  stopErrorReporting();
   document.title = `${S.login.title} - ${S.appName}`;
   setContent(root, login.render({ notice, onSuccess: () => void start() }));
 }
@@ -219,6 +224,8 @@ async function start() {
     toast,
     signedOut,
   };
+  // The server has said whether error reports are on (session.errorReports): only then is the trail recorded and offered.
+  configureErrorReporting(app);
   // A launch with nothing after the address opens Start. replaceState does not fire hashchange: one render, not two.
   if (bareLaunch(location.hash)) window.history.replaceState(null, '', '#/home');
   await renderCurrent();
@@ -226,6 +233,8 @@ async function start() {
 
 initTheme();
 installUndoFlush();
+// The recorder and the error listeners start first, so they exist before any view runs; they record nothing until configured.
+installErrorReporting();
 setUnauthorizedHandler(() => {
   if (app) void signedOut();
 });

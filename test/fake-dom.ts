@@ -307,6 +307,8 @@ export interface FakeDom {
   /** Every <dialog> opened with showModal() (a sheet, a drawer, a confirm), in order. */
   dialogs: FakeElement[];
   storage: FakeStorage;
+  /** sessionStorage: the same switches (the trail of steps lives in it, public/trace.js). */
+  session: FakeStorage;
   /** The window the page lives in: its listeners, the media queries it answers and where it was scrolled. */
   window: { emit(type: string, extra?: Json): void; setMedia(query: string, matches: boolean): void; listeners: Map<string, Listener[]>; scrolledTo: Array<[number, number]> };
   /** Fire an event on the document (visibilitychange) and set document.hidden. */
@@ -325,7 +327,7 @@ export interface FakeDom {
 export const doc = (): FakeDocument => (globalThis as Json)['document'] as FakeDocument;
 export const win = (): Json => (globalThis as Json)['window'] as Json;
 
-const GLOBALS = ['document', 'Node', 'Element', 'HTMLElement', 'confirm', 'window', 'localStorage', '__fakeDialogHooks'] as const;
+const GLOBALS = ['document', 'Node', 'Element', 'HTMLElement', 'confirm', 'window', 'localStorage', 'sessionStorage', '__fakeDialogHooks'] as const;
 
 export function installFakeDom(): FakeDom {
   const g = globalThis as Json;
@@ -377,6 +379,20 @@ export function installFakeDom(): FakeDom {
       return storage.data.size;
     },
   };
+  const sessionData: FakeStorage = { data: new Map(), blocked: false, full: false };
+  const sessionStorage = {
+    getItem: (k: string) => sessionData.data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (sessionData.full) throw new Error('QuotaExceededError');
+      sessionData.data.set(k, String(v));
+    },
+    removeItem: (k: string) => void sessionData.data.delete(k),
+    clear: () => sessionData.data.clear(),
+    key: (i: number) => [...sessionData.data.keys()][i] ?? null,
+    get length() {
+      return sessionData.data.size;
+    },
+  };
   const scrolledTo: Array<[number, number]> = [];
   // A window the test already made (installFakeBrowser before this) keeps its push and notification parts.
   const windowObject: Json = Object.assign((g['window'] as Json | undefined) ?? {}, {
@@ -407,6 +423,7 @@ export function installFakeDom(): FakeDom {
     confirms: [],
     dialogs: [],
     storage,
+    session: sessionData,
     window: {
       listeners: winListeners,
       scrolledTo,
@@ -458,6 +475,13 @@ export function installFakeDom(): FakeDom {
       // A browser with storage blocked throws on the access itself, not only on getItem.
       if (storage.blocked) throw new Error('SecurityError: storage is blocked');
       return localStorage;
+    },
+  });
+  Object.defineProperty(g, 'sessionStorage', {
+    configurable: true,
+    get() {
+      if (sessionData.blocked) throw new Error('SecurityError: storage is blocked');
+      return sessionStorage;
     },
   });
   define('__fakeDialogHooks', {
@@ -646,9 +670,12 @@ export async function submitForm(root: unknown): Promise<void> {
 export class Reply {
   status: number;
   body: Json;
-  constructor(body: Json, status = 200) {
+  /** Headers of the answer, for example the server's X-Request-Id (the trail of steps and the error reports read it). */
+  headers: Record<string, string>;
+  constructor(body: Json, status = 200, headers: Record<string, string> = {}) {
     this.status = status;
     this.body = body;
+    this.headers = headers;
   }
 }
 
@@ -713,7 +740,7 @@ export function stubApi(planned: Routes): ApiStub {
     }
     const out = route(call);
     const reply = out instanceof Reply ? out : new Reply(out);
-    return reply.status === 204 ? new Response(null, { status: 204 }) : new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json' } });
+    return reply.status === 204 ? new Response(null, { status: 204, headers: reply.headers }) : new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'content-type': 'application/json', ...reply.headers } });
   };
   return stub;
 }
@@ -811,13 +838,13 @@ export interface TestApp {
   refreshes: () => number;
 }
 
-export function makeApp(me: User = ANNA, users: User[] = [ANNA, BEN, ADMIN], opts: { feedback?: boolean; lastScreen?: string } = {}): TestApp {
+export function makeApp(me: User = ANNA, users: User[] = [ANNA, BEN, ADMIN], opts: { feedback?: boolean; errorReports?: boolean; lastScreen?: string } = {}): TestApp {
   const toasts: TestApp['toasts'] = [];
   const navigated: string[] = [];
   const signedOut: boolean[] = [];
   let refreshed = 0;
   const app = {
-    session: { user: me, timeZone: 'Europe/Amsterdam', windowMonths: 6, serverTime: '2026-06-15T10:00:00.000Z', feedback: opts.feedback ?? false },
+    session: { user: me, timeZone: 'Europe/Amsterdam', windowMonths: 6, serverTime: '2026-06-15T10:00:00.000Z', feedback: opts.feedback ?? false, errorReports: opts.errorReports ?? false },
     ...(opts.lastScreen !== undefined ? { lastScreen: opts.lastScreen } : {}),
     tz: 'Europe/Amsterdam',
     users: users.map((u) => ({ id: u.id, username: u.username, displayName: u.displayName })),

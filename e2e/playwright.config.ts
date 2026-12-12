@@ -127,6 +127,8 @@ export default defineConfig({
         TIKKIE_PAYMENT_REQUEST_URL: '',
         TIKKIE_API_KEY: '',
         TIKKIE_ACCESS_TOKEN: '',
+        // Error reports are on (the default) and go to the same stand-in; empty overrides an ERROR_REPORTS=off in the developer's shell.
+        ERROR_REPORTS: '',
         // Feedback goes to the stand-in above and nowhere else. Set explicitly, so a GITHUB_TOKEN exported by the gh CLI or
         // Codespaces in the developer's shell can never reach the app under test.
         GITHUB_TOKEN: FAKE_GITHUB_TOKEN,

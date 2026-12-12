@@ -6,6 +6,8 @@ import type { Clock, Config } from './config.ts';
 import { registerCalendarRoutes } from './calendar.ts';
 import { registerCarRoutes } from './car.ts';
 import type { Db } from './db.ts';
+import { registerErrorReportRoutes } from './error-report.ts';
+import { createErrorRing, type ErrorRing } from './error-ring.ts';
 import {
   HttpError,
   Router,
@@ -59,6 +61,8 @@ export interface App {
   maintenance: { tick(): boolean; start(): { stop(): void } };
   /** The push reminder scheduler. Nothing runs until start() is called (by server.ts). */
   reminders: Reminders;
+  /** The last server errors, in memory, for the bug report of an error (error-ring.ts). Exposed so a test can look. */
+  errorRing: ErrorRing;
 }
 
 /**
@@ -94,6 +98,9 @@ export function createApp(deps: AppDeps): App {
   registerV1Routes(router, ctx);
   registerCalendarRoutes(router, ctx);
   registerFeedbackRoutes(router, ctx);
+  // The last server errors, in memory, for the bug report a person can send from the browser (error-ring.ts).
+  const errorRing = createErrorRing(ctx.clock);
+  registerErrorReportRoutes(router, ctx, errorRing);
   registerPushRoutes(router, ctx, push);
   const reminders = createReminders(ctx, push);
   registerRetentionRoutes(router, ctx);
@@ -103,7 +110,7 @@ export function createApp(deps: AppDeps): App {
     log({ event: 'error', rid, message: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : undefined });
   }
 
-  function sendError(res: http.ServerResponse, err: unknown, rid: string): void {
+  function sendError(req: http.IncomingMessage, res: http.ServerResponse, err: unknown, rid: string): void {
     if (res.headersSent) {
       res.destroy();
       return;
@@ -114,6 +121,15 @@ export function createApp(deps: AppDeps): App {
     }
     // `rid` is also the X-Request-Id the caller saw, so a report can be traced.
     logError(err, rid);
+    // The route pattern and the person, for the report a person can make of this: never the real path or a body.
+    // Keeping the record is a convenience for a report: whatever goes wrong in it must never cost the caller the answer
+    // (a throw here would leave this request without a response), so it is logged by the name of the error and nothing more.
+    try {
+      const origin = router.originOf(req);
+      errorRing.record({ rid, userId: origin?.userId ?? null, method: req.method ?? 'GET', route: origin?.pattern ?? null, status: 500, error: err });
+    } catch (ringErr) {
+      log({ event: 'error_ring.failed', rid, error: ringErr instanceof Error ? ringErr.name : typeof ringErr });
+    }
     sendReply(res, errorReply(new HttpError(500, 'internal', 'Internal server error')));
   }
 
@@ -154,7 +170,7 @@ export function createApp(deps: AppDeps): App {
         });
       }
     } catch (err) {
-      sendError(res, err, rid);
+      sendError(req, res, err, rid);
     }
   }
 
@@ -202,5 +218,6 @@ export function createApp(deps: AppDeps): App {
     idle: () => notifier.idle(),
     maintenance: { tick: () => tick({ ...ctx, notifier }), start: () => startMaintenance({ ...ctx, notifier }) },
     reminders,
+    errorRing,
   };
 }

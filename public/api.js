@@ -3,7 +3,7 @@ import { flushPending } from './undo.js';
 
 /** @typedef {{ id: number, username: string, displayName: string }} UserRef */
 /** @typedef {{ id: number, username: string, displayName: string, role: 'admin' | 'member', active: boolean, createdAt: string }} User */
-/** @typedef {{ user: User, timeZone: string, windowMonths: number, serverTime: string, feedback?: boolean }} Session feedback: the server can send feedback to GitHub */
+/** @typedef {{ user: User, timeZone: string, windowMonths: number, serverTime: string, feedback?: boolean, errorReports?: boolean }} Session feedback: the server can send feedback to GitHub; errorReports: it can also make a bug report of an error (public/errorreport.js) */
 /** @typedef {{ edit: boolean, cancel: boolean, approve: boolean, decline: boolean }} ReservationCan */
 /**
  * @typedef {object} Reservation
@@ -356,6 +356,11 @@ export class ApiError extends Error {
   fields;
   /** @type {Record<string, any>} */
   body;
+  /**
+   * The server's own X-Request-Id of the answer (12 hex characters), or null when the answer was not the server's.
+   * @type {string | null}
+   */
+  requestId = null;
 
   /**
    * @param {number} status
@@ -371,6 +376,59 @@ export class ApiError extends Error {
     this.fields = fields;
     this.body = body;
   }
+}
+
+/**
+ * One finished request, as the trail of steps and the error reporting see it. Nothing of the request or the answer is in it
+ * but the method, the path without its query, the status, the server's request id and the time it took.
+ * @typedef {object} ApiEvent
+ * @property {string} method
+ * @property {string} path no query string
+ * @property {number} status 0 when there was no answer (network failure, aborted)
+ * @property {string | null} rid the server's X-Request-Id: 12 hex characters, null when the answer did not carry one
+ * @property {number} ms
+ * @property {'network' | 'aborted' | null} failure no answer, or the body of the answer could not be read
+ * @property {boolean} shape a completed 2xx answer (not 204) with the server's request id whose body was read fine but is not a JSON object
+ */
+
+/** Where the report of an error is posted: its own requests are never an event (a failure of the reporting is never reported). */
+export const REPORT_PATH = '/api/feedback/error';
+
+/** @type {Set<(event: ApiEvent) => void>} */
+const observers = new Set();
+
+/**
+ * Be told about every finished request (except the report of an error itself). A slow or throwing observer cannot hurt a
+ * request: they run after the answer is in hand, one by one, and an exception is swallowed.
+ * @param {(event: ApiEvent) => void} fn
+ * @returns {() => void} stop listening
+ */
+export function onApiEvent(fn) {
+  observers.add(fn);
+  return () => void observers.delete(fn);
+}
+
+/** @param {ApiEvent} event */
+function announce(event) {
+  if (event.path === REPORT_PATH) return;
+  for (const fn of [...observers]) {
+    try {
+      fn(event);
+    } catch {
+      // an observer is a convenience; it never changes what the caller gets
+    }
+  }
+}
+
+/**
+ * The request id the SERVER put on its answer. A proxy or a captive portal does not send one, and a value that is not 12 hex
+ * characters is not ours: both read as no id.
+ * @param {Response} res
+ * @returns {string | null}
+ */
+function requestIdOf(res) {
+  const value = res.headers?.get?.('x-request-id');
+  return typeof value === 'string' && /^[0-9a-f]{12}$/.test(value) ? value : null;
 }
 
 /** @type {() => void} */
@@ -392,6 +450,15 @@ export async function api(method, path, body, opts = {}) {
   // A delete that is waiting out its "Ongedaan maken" window is sent before the next write (public/undo.js), so a
   // deferred delete can never make a following request fail (a new draft while the old one is only hidden).
   if (method !== 'GET' && !opts.noFlush && !opts.keepalive) await flushPending();
+  const started = Date.now();
+  const pathOnly = path.split('?')[0] ?? path;
+  /**
+   * @param {number} status
+   * @param {string | null} rid
+   * @param {ApiEvent['failure']} failure
+   * @param {boolean} [shape]
+   */
+  const finished = (status, rid, failure, shape = false) => announce({ method, path: pathOnly, status, rid, ms: Date.now() - started, failure, shape });
   /** @type {Response} */
   let res;
   try {
@@ -405,17 +472,35 @@ export async function api(method, path, body, opts = {}) {
     });
   } catch {
     // A request that was cancelled on purpose is not a network failure: the caller asked for it and ignores it.
-    if (opts.signal?.aborted) throw new ApiError(0, 'aborted', 'aborted');
+    const aborted = opts.signal?.aborted === true;
+    finished(0, null, aborted ? 'aborted' : 'network');
+    if (aborted) throw new ApiError(0, 'aborted', 'aborted');
     // The message is the code: people see S.errors.network, never this text.
     throw new ApiError(0, 'network', 'network');
   }
-  if (res.status === 204) return null;
+  const rid = requestIdOf(res);
+  if (res.status === 204) {
+    finished(204, rid, null);
+    return null;
+  }
   /** @type {any} */
-  const data = await res.json().catch(() => null);
+  let data;
+  // Invalid JSON (a SyntaxError) is an answer that was read and is wrong; any other failure is the connection dropping while the
+  // body came in, which is a network failure and never a reason to think the server answered something unexpected.
+  let unread = false;
+  try {
+    data = await res.json();
+  } catch (err) {
+    data = null;
+    unread = !(err instanceof SyntaxError);
+  }
+  finished(res.status, rid, unread ? 'network' : null, res.ok && rid !== null && !unread && (typeof data !== 'object' || data === null));
   if (!res.ok) {
     const e = data?.error ?? {};
     if (res.status === 401 && path !== '/api/auth/login') onUnauthorized();
-    throw new ApiError(res.status, e.code ?? 'error', e.message ?? res.statusText, e.fields ?? {}, e);
+    const apiError = new ApiError(res.status, e.code ?? 'error', e.message ?? res.statusText, e.fields ?? {}, e);
+    apiError.requestId = rid;
+    throw apiError;
   }
   return data;
 }

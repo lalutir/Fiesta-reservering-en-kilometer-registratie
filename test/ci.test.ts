@@ -267,7 +267,7 @@ test('the browser suite runs at 390 and 320 px, and is not part of npm test', ()
 
 test('every spec that imports test from fixtures.ts gets the guard: an automatic fixture that ends with expectNoProblems', () => {
   const fixtures = read('e2e/fixtures.ts');
-  assert.match(fixtures, /guard: \[\n\s+async \(\{ page \}, use\) => \{\n\s+const problems = watch\(page\);\n\s+await use\(problems\);\n\s+expectNoProblems\(problems\);\n\s+\},\n\s+\{ auto: true \},\n\s+\],/, 'the guard fixture is automatic, and checks after the test body has run');
+  assert.match(fixtures, /guard: \[\n\s+async \(\{ page \}, use\) => \{\n\s+const problems = watch\(page\);\n\s+await use\(problems\);\n(?:\s+[^\n]*\n)*?\s+expectNoProblems\(problems\);\n\s+\},\n\s+\{ auto: true \},\n\s+\],/, 'the guard fixture is automatic, and checks after the test body has run');
   const app = read('e2e/app.spec.ts');
   assert.match(app, /from '\.\/fixtures\.ts'/, 'the journey uses the guarded test');
   assert.doesNotMatch(app, /from '@playwright\/test'/, 'and not Playwright\'s plain test, which has no guard');
@@ -368,6 +368,7 @@ test('the browser suite and the smoke test send feedback only to the loopback st
   const smoke = read('scripts/smoke.mjs');
   const cleared = /for \(const key of \[([\s\S]*?)\]\) \{\n {2}delete env\[key\];/.exec(smoke)?.[1] ?? '';
   for (const key of ['GITHUB_TOKEN', 'GITHUB_REPO', 'GITHUB_API_BASE_URL']) assert.ok(cleared.includes(`'${key}'`), `smoke.mjs clears ${key} before it starts the first two servers`);
+  assert.ok(cleared.includes("'ERROR_REPORTS'"), 'smoke.mjs clears ERROR_REPORTS too: a developer\'s own setting must not decide whether the reports are on');
   assert.match(smoke, /GITHUB_API_BASE_URL: standIn\.url/, 'the only server that gets a GitHub address gets the stand-in\'s');
   assert.equal([...smoke.matchAll(/GITHUB_API_BASE_URL: /g)].length, 1, 'and there is exactly one such server');
   assert.doesNotMatch(smoke, /api\.github\.com/, 'the smoke test never names the real GitHub');
@@ -377,6 +378,7 @@ test('the browser suite and the smoke test send feedback only to the loopback st
   assert.match(config, /GITHUB_TOKEN: FAKE_GITHUB_TOKEN,/);
   assert.match(config, /const FAKE_GITHUB_TOKEN = 'ghtest-/, 'with a made-up token that matches no secret pattern');
   assert.match(config, /GITHUB_REPO: '[^']+\/[^']+'/);
+  assert.match(config, /ERROR_REPORTS: '',/, 'the app under test has error reports at their default (on), whatever the developer\'s shell says');
   assert.match(config, /command: 'node scripts\/github-stand-in\.mjs'/, 'the stand-in is started by the suite');
   assert.equal([...config.matchAll(/GITHUB_[A-Z_]+: /g)].every((m) => /^GITHUB_(TOKEN|REPO|API_BASE_URL)/.test(m[0])), true);
   assert.doesNotMatch(config, /api\.github\.com/, 'the browser suite never names the real GitHub');

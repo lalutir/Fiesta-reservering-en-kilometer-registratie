@@ -71,6 +71,8 @@ for (const key of [
   'GITHUB_TOKEN',
   'GITHUB_REPO',
   'GITHUB_API_BASE_URL',
+  // Error reports follow the same settings: on by default, and only ever sent to that stand-in.
+  'ERROR_REPORTS',
 ]) {
   delete env[key];
 }
@@ -605,6 +607,15 @@ try {
     const answer = await sent.json();
     expect(sent.status === 503 && answer.error?.code === 'feedback_not_configured', `answered ${sent.status} ${JSON.stringify(answer)}`);
   });
+
+  await check('error reports are off without GITHUB_TOKEN and GITHUB_REPO: the session says so and a report is a clean 503', async () => {
+    const asAdmin = { 'Content-Type': 'application/json', Cookie: cookie };
+    const me = await (await fetch(`${base}/api/auth/me`, { headers: asAdmin })).json();
+    expect(me.errorReports === false, `the session says error reports are ${me.errorReports}`);
+    const sent = await fetch(`${base}/api/feedback/error`, { method: 'POST', headers: asAdmin, body: JSON.stringify({ kind: 'error' }) });
+    const answer = await sent.json();
+    expect(sent.status === 503 && answer.error?.code === 'error_report_not_configured', `answered ${sent.status} ${JSON.stringify(answer)}`);
+  });
 } catch (err) {
   failures.push('startup');
   console.log(`  FAIL startup: ${err instanceof Error ? err.message : err}`);
@@ -940,6 +951,69 @@ try {
       expect((await fetch(`${fbase}/api/admin/feedback/check`, { method: 'POST', headers: memberHeaders, body: '{}' })).status === 403, 'a member gets 403 for the check');
       const sent = await fetch(`${fbase}/api/feedback`, { method: 'POST', headers: memberHeaders, body: JSON.stringify({ type: 'idea', title: 'Van een lid', description: 'Ook leden kunnen dit', screen: 'home' }) });
       expect(sent.status === 201 && standIn.calls().at(-1)?.body.title === 'Feedback Fan - Van een lid', `a member sends too: ${sent.status} ${standIn.calls().at(-1)?.body.title}`);
+    });
+
+    await check('error reports: one report is one issue with the exact title, the labels and the marker; another person\'s report of the same bug is one comment; the same person again changes nothing', async () => {
+      const member = async (username, displayName) => {
+        const password = 'smoke-error-password-1';
+        const made = await fetch(`${fbase}/api/admin/users`, { method: 'POST', headers: as, body: JSON.stringify({ username, displayName, password }) });
+        expect(made.status === 201, `create ${username}: ${made.status}`);
+        const login = await fetch(`${fbase}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
+        expect((await login.clone().json()).errorReports === true, 'the sign-in answer says error reports are on');
+        return { 'Content-Type': 'application/json', Cookie: (login.headers.getSetCookie()[0] ?? '').split(';')[0] };
+      };
+      const anna = await member('smokeera', 'Error Anna');
+      const ben = await member('smokeerb', 'Error Ben');
+      const report = (steps, note) => ({
+        kind: 'error',
+        screen: 'usage',
+        error: { name: 'TypeError', message: 'x is not a function', frames: [{ file: 'views/usage.js', fn: 'render' }] },
+        steps,
+        context: { viewport: 'phone', standalone: false, online: true, cache: 'car-static-v14' },
+        seen: 1,
+        note,
+      });
+      const send = (headers, body) => fetch(`${fbase}/api/feedback/error`, { method: 'POST', headers, body: JSON.stringify(body) });
+      const before = standIn.issues().length;
+
+      const first = await send(anna, report([{ t: 30, kind: 'route', text: 'usage' }, { t: 12, kind: 'tap', text: 'Rit opslaan' }, { t: 2, kind: 'api', text: '', api: { method: 'POST', path: '/api/usage', status: 200, requestId: '0123456789ab', ms: 20 } }], 'Na het opslaan'));
+      const firstText = await first.text();
+      seen.push(firstText);
+      expect(first.status === 201, `first report ${first.status}: ${firstText}`);
+      const made = JSON.parse(firstText);
+      expect(made.action === 'created' && made.url === `https://github.com/smoke/car-app/issues/${made.number}`, `answer ${firstText}`);
+      expect(standIn.issues().length === before + 1, 'exactly one issue was made');
+      const issue = standIn.issues().find((i) => i.number === made.number);
+      expect(issue.title === 'Error Anna - Fout op Ritten: TypeError in views/usage.js', `title ${JSON.stringify(issue.title)}`);
+      expect(JSON.stringify(issue.labels) === '["bug","via-app","auto-report"]', `labels ${JSON.stringify(issue.labels)}`);
+      expect(/^<!-- error-fingerprint: [0-9a-f]{16} -->\n/.test(issue.body), 'the marker is the first line');
+      expect(issue.body.includes('## Steps before the error') && issue.body.includes('Rit opslaan') && issue.body.includes('POST /api/usage'), 'the steps are in the body');
+      expect(!issue.body.includes(FEEDBACK_TOKEN) && !issue.body.includes(ADMIN.password), 'no secret in the issue');
+
+      const second = await send(ben, report([{ t: 5, kind: 'route', text: 'usage' }], ''));
+      const secondText = await second.text();
+      seen.push(secondText);
+      expect(second.status === 200 && JSON.parse(secondText).action === 'commented', `second report ${second.status}: ${secondText}`);
+      expect(standIn.issues().length === before + 1, 'no second issue');
+      expect(issue.comments.length === 1 && issue.comments[0].includes('Error Ben'), `one comment from the other person: ${JSON.stringify(issue.comments)}`);
+
+      const calls = standIn.calls().length;
+      const again = await send(anna, report([{ t: 1, kind: 'route', text: 'usage' }], ''));
+      const againText = await again.text();
+      seen.push(againText);
+      expect(again.status === 200 && JSON.parse(againText).duplicate === true, `the same person again ${again.status}: ${againText}`);
+      expect(standIn.calls().length === calls && issue.comments.length === 1, 'nothing more reached GitHub');
+    });
+
+    await check('error reports: a report that is wrong never reaches GitHub, and a bearer token cannot make one', async () => {
+      const calls = standIn.calls().length;
+      const bad = await fetch(`${fbase}/api/feedback/error`, { method: 'POST', headers: as, body: JSON.stringify({ kind: 'nonsense', steps: 'no' }) });
+      expect(bad.status === 422, `a wrong report is ${bad.status}`);
+      const anonymous = await fetch(`${fbase}/api/feedback/error`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      expect(anonymous.status === 401, `anonymous is ${anonymous.status}`);
+      const token = await fetch(`${fbase}/api/feedback/error`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${'pat'}_${'0'.repeat(43)}` }, body: '{}' });
+      expect(token.status === 401, `a bearer token is ${token.status}`);
+      expect(standIn.calls().length === calls, 'nothing reached GitHub');
     });
 
     await check('feedback: the token is in no answer and in none of the server output, and the log says what happened without the text', async () => {

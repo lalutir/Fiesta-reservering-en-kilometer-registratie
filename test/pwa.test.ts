@@ -176,9 +176,10 @@ test('the service worker precache list equals the files in public/ (plus the sha
   const onDisk = walk(publicDir)
     .filter((f) => f !== 'sw.js' && !f.startsWith('admin/'))
     .map((f) => (f === 'index.html' ? '/' : `/${f}`));
-  assert.deepEqual([...listed].sort(), [...onDisk, '/shared/time.js', '/shared/format.js'].sort());
+  assert.deepEqual([...listed].sort(), [...onDisk, '/shared/time.js', '/shared/format.js', '/shared/redact.js'].sort());
   assert.ok(fs.existsSync(path.join(sharedDir, 'time.js')));
   assert.ok(fs.existsSync(path.join(sharedDir, 'format.js')));
+  assert.ok(fs.existsSync(path.join(sharedDir, 'redact.js')), 'the redaction rules are served to the browser too (the report sheet shows what it sends)');
 });
 
 /** Load sw.js into a sandbox with fake browser APIs and return its handlers. */
@@ -201,7 +202,7 @@ function loadServiceWorker(fetchImpl: (req: Json) => Promise<Json>, windows: Jso
       registration: { showNotification: async (title: string, options: Json) => void shown.push({ title, options }) },
       clients: { claim: async () => {}, matchAll: async () => windows, openWindow: async (url: string) => void opened.push(url) },
     },
-    caches: { open: async () => cache, keys: async () => ['old-cache', 'car-static-v4', 'car-static-v5', 'car-static-v6', 'car-static-v7', 'car-static-v8', 'car-static-v9', 'car-static-v10', 'car-static-v11', 'car-static-v12', 'car-static-v13'], delete: async (k: string) => deleted.push(k) },
+    caches: { open: async () => cache, keys: async () => ['old-cache', 'car-static-v4', 'car-static-v5', 'car-static-v6', 'car-static-v7', 'car-static-v8', 'car-static-v9', 'car-static-v10', 'car-static-v11', 'car-static-v12', 'car-static-v13', 'car-static-v14'], delete: async (k: string) => deleted.push(k) },
     fetch: fetchImpl,
     URL,
   };
@@ -221,7 +222,7 @@ function loadServiceWorker(fetchImpl: (req: Json) => Promise<Json>, windows: Jso
 test('service worker: the cache name is bumped with the app files, so phones drop the old copy of the shell', () => {
   // A new view file changes what the shell is: without a new name an installed app keeps serving the old one.
   const source = read(publicDir, 'sw.js');
-  assert.match(source, /const CACHE = 'car-static-v13';/);
+  assert.match(source, /const CACHE = 'car-static-v14';/);
   assert.match(source, /'\/views\/tickets\.js',/, 'the tickets view is precached');
   assert.match(source, /'\/views\/stats\.js',/, 'the statistics view is precached');
   assert.match(source, /'\/views\/car\.js',/, 'the Car view is precached');
@@ -245,10 +246,11 @@ test('service worker: precaches on install, drops old caches on activate', async
   assert.ok(sw.store.has('https://car.example/views/integrations.js'));
   assert.ok(sw.store.has('https://car.example/views/series.js'));
   assert.ok(sw.store.has('https://car.example/seriesform.js'));
+  for (const file of ['/trace.js', '/tracelabels.js', '/errorreport.js', '/errorsheet.js', '/shared/redact.js']) assert.ok(sw.store.has(`https://car.example${file}`), `${file} is cached too`);
   let activated: Promise<unknown> | undefined;
   (sw.handlers['activate'] as (e: Json) => void)({ waitUntil: (p: Promise<unknown>) => (activated = p) });
   await activated;
-  assert.deepEqual(sw.deleted, ['old-cache', 'car-static-v4', 'car-static-v5', 'car-static-v6', 'car-static-v7', 'car-static-v8', 'car-static-v9', 'car-static-v10', 'car-static-v11', 'car-static-v12'], 'the previous versions of the shell go, the current one stays');
+  assert.deepEqual(sw.deleted, ['old-cache', 'car-static-v4', 'car-static-v5', 'car-static-v6', 'car-static-v7', 'car-static-v8', 'car-static-v9', 'car-static-v10', 'car-static-v11', 'car-static-v12', 'car-static-v13'], 'the previous versions of the shell go, the current one stays');
 });
 
 test('service worker never handles /api, /admin, non-GET or cross-origin requests', async () => {
@@ -441,6 +443,9 @@ test('the server serves the app shell, the service worker and the exact shared m
     const format = await rawRequest(t.port, 'GET', '/shared/format.js');
     assert.equal(format.status, 200);
     assert.equal(format.text, fs.readFileSync(path.join(sharedDir, 'format.js'), 'utf8'));
+    const redact = await rawRequest(t.port, 'GET', '/shared/redact.js');
+    assert.equal(redact.status, 200);
+    assert.equal(redact.text, fs.readFileSync(path.join(sharedDir, 'redact.js'), 'utf8'));
     const home = await rawRequest(t.port, 'GET', '/');
     assert.equal(home.text, read(publicDir, 'index.html'));
     const sw = await rawRequest(t.port, 'GET', '/sw.js');

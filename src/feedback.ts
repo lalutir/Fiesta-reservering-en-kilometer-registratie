@@ -64,7 +64,7 @@ export const SCREENS: readonly string[] = ['home', 'agenda', 'reserve', 'series'
 
 let versionOfApp: string | undefined;
 /** The version in package.json (a constant for now), for the context block; "unknown" when it cannot be read. */
-function appVersion(): string {
+export function appVersion(): string {
   if (versionOfApp !== undefined) return versionOfApp;
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(findProjectRoot(), 'package.json'), 'utf8')) as { version?: unknown };
@@ -100,12 +100,12 @@ function toHttpError(err: unknown): HttpError {
 }
 
 /** Seconds until the oldest of `stamps` leaves a window of `windowMs`, at least 1. */
-function waitSeconds(oldest: number, windowMs: number, now: number): number {
+export function waitSeconds(oldest: number, windowMs: number, now: number): number {
   return Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
 }
 
 /** Drop the stamps older than `windowMs` from every list of a map, and the lists that end up empty. */
-function pruneStamps(map: Map<number, number[]>, now: number, windowMs: number): void {
+export function pruneStamps(map: Map<number, number[]>, now: number, windowMs: number): void {
   for (const [id, stamps] of map) {
     const live = stamps.filter((t) => t > now - windowMs);
     if (live.length === 0) map.delete(id);
